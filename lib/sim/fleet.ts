@@ -193,50 +193,87 @@ function advect(lat: number, lon: number, u: number, v: number, dt: number): [nu
   return [la, lo];
 }
 
+/** A balloon is "in transit" when it is climbing or sinking, or about to (valve open, ballast pending). */
+function inTransit(s: BalloonState) {
+  return s.status === "ascending" || s.status === "descending" || s.status === "terminated" || Math.abs(s.vz) > 0.8 || s.ventRemaining > 0 || s.ballastQueue > 0;
+}
+
+/** Typical vertical speed (m/s, positive) to reach a spaghetti altitude from where the balloon is now. */
+function transitRate(s: BalloonState, up: boolean) {
+  if (up) return s.vz > 1 ? s.vz : 1.5; // free-lift ascent if already climbing, else a ballast-driven climb
+  return s.vz < -1 ? -s.vz : 1.5; // current sink rate, else a vented descent
+}
+
 async function predict(rec: BalloonRecord, field: WindField, cmds: CommandRecord[], gfsRun: number | null): Promise<Prediction> {
   const model = PREDICTION_MODEL.id;
   const opts = gfsRun ? { minFetchedAt: gfsRun } : {};
   const start = rec.state.t;
   const end = start + PRED_HORIZON_MS;
 
-  // 1) Full-physics forecast: the balloon as commanded (queued commands + hold), on GFS winds.
+  // 1) Full-physics forecast on GFS: the balloon as commanded (queued commands + hold).
+  //    During ascent/descent: 2 s steps, wind column refreshed every minute (it crosses shear layers and
+  //    jet levels quickly), a path point every 30 s. At float: 5 s steps, 5-minute column, 10-minute points.
   const s: BalloonState = structuredClone(rec.state);
   const queued = cmds.filter((c) => c.balloonId === rec.id && c.status === "queued").sort((a, b) => a.deliverAt - b.deliverAt);
-  const path: PathPoint[] = [[s.t, s.lat, s.lon, Math.round(s.alt)]];
-  const chunk = 10 * MIN;
+  const path: PathPoint[] = [[s.t, +s.lat.toFixed(4), +s.lon.toFixed(4), Math.round(s.alt)]];
+  let col: ReturnType<WindField["column"]> = null;
+  let colAt = -Infinity;
+  let lastOut = s.t;
   while (s.t < end && s.status !== "landed") {
-    await field.ensure(field.keysFor("pred", s.lat, s.lon), s.t, opts);
-    const col = field.column("pred", s.lat, s.lon, s.t + chunk / 2, model);
-    const chunkEnd = s.t + chunk;
-    while (s.t < chunkEnd && (s.status as string) !== "landed") {
-      while (queued.length && queued[0].deliverAt <= s.t) applyCommand(s, queued.shift()!.command);
-      step(s, rec.params, col, 5);
+    while (queued.length && queued[0].deliverAt <= s.t) applyCommand(s, queued.shift()!.command);
+    const vertical = inTransit(s);
+    const refresh = vertical ? MIN : 5 * MIN;
+    if (s.t - colAt >= refresh || !col) {
+      await field.ensure(field.keysFor("pred", s.lat, s.lon), s.t, opts);
+      col = field.column("pred", s.lat, s.lon, s.t + refresh / 2, model);
+      colAt = s.t;
     }
-    path.push([s.t, +s.lat.toFixed(4), +s.lon.toFixed(4), Math.round(s.alt)]);
+    step(s, rec.params, col, vertical ? 2 : 5);
+    if (s.t - lastOut >= (vertical ? 30_000 : 10 * MIN) || (s.status as string) === "landed") {
+      path.push([s.t, +s.lat.toFixed(4), +s.lon.toFixed(4), Math.round(s.alt)]);
+      lastOut = s.t;
+    }
   }
 
-  // 2) Spaghetti: where the balloon goes if it sits at each altitude, GFS winds, 10-minute steps.
+  // 2) Spaghetti on GFS: climb or sink from the current altitude to each level (advected by the wind at
+  //    every altitude passed through), then hold there. 30 s steps while any track is in transit, 10 min after.
   const alts = [...new Set([...SPAGHETTI_ALTS, Math.round(rec.state.alt / 500) * 500])].filter((a) => a > 3000);
-  const tr = alts.map((alt) => ({ alt, lat: rec.state.lat, lon: rec.state.lon, path: [[start, rec.state.lat, rec.state.lon, alt]] as PathPoint[] }));
+  const tr = alts.map((target) => ({
+    target,
+    z: rec.state.alt,
+    rate: transitRate(rec.state, target > rec.state.alt),
+    lat: rec.state.lat,
+    lon: rec.state.lon,
+    lastOut: start,
+    path: [[start, +rec.state.lat.toFixed(4), +rec.state.lon.toFixed(4), Math.round(rec.state.alt)]] as PathPoint[],
+  }));
   if (rec.state.status !== "landed") {
-    const dt = 600;
-    for (let t = start; t < end; t += dt * 1000) {
-      if ((t - start) % 3600_000 === 0) {
-        await field.ensure(tr.flatMap((x) => field.keysFor("pred", x.lat, x.lon)), t, opts);
-      }
+    for (let t = start; t < end; ) {
+      const anyTransit = tr.some((x) => Math.abs(x.z - x.target) > 1);
+      const dt = anyTransit ? 30 : 600;
+      await field.ensure(tr.flatMap((x) => field.keysFor("pred", x.lat, x.lon)), t, opts);
       for (const x of tr) {
+        const moving = Math.abs(x.z - x.target) > 1;
+        const zNext = moving ? x.z + Math.sign(x.target - x.z) * Math.min(x.rate * dt, Math.abs(x.target - x.z)) : x.z;
+        const zMid = 0.5 * (x.z + zNext);
         const c1 = field.column("pred", x.lat, x.lon, t, model);
-        const e1 = envAt(c1, x.alt);
+        const e1 = envAt(c1, zMid);
         const [mlat, mlon] = advect(x.lat, x.lon, e1.u, e1.v, dt / 2);
         const c2 = field.column("pred", mlat, mlon, t + (dt / 2) * 1000, model) ?? c1;
-        const e2 = envAt(c2, x.alt);
+        const e2 = envAt(c2, zMid);
         [x.lat, x.lon] = advect(x.lat, x.lon, e2.u, e2.v, dt);
-        if (((t + dt * 1000 - start) / 1000) % 1800 === 0) x.path.push([t + dt * 1000, +x.lat.toFixed(3), +x.lon.toFixed(3), x.alt]);
+        x.z = zNext;
+        const tNext = t + dt * 1000;
+        if (tNext - x.lastOut >= (moving ? 60_000 : 30 * MIN)) {
+          x.path.push([tNext, +x.lat.toFixed(4), +x.lon.toFixed(4), Math.round(x.z)]);
+          x.lastOut = tNext;
+        }
       }
+      t += dt * 1000;
     }
   }
 
-  return { computedAt: Date.now(), model, modelRun: gfsRun, path, spaghetti: tr.map((x) => ({ alt: x.alt, path: x.path })) };
+  return { computedAt: Date.now(), model, modelRun: gfsRun, path, spaghetti: tr.map((x) => ({ alt: x.target, path: x.path })) };
 }
 
 async function repredict(recs: BalloonRecord[], field = new WindField()) {
@@ -462,7 +499,6 @@ export async function fleetView() {
         launchedAt: b.launchedAt,
         packetAt: b.lastPacket?.t ?? null,
         track: tr,
-        forecast: (b.prediction?.path ?? []).filter((_, i) => i % 3 === 0).map((p) => [p[1], p[2]]),
       };
     }),
   };

@@ -71,3 +71,5 @@ table.wind th { color: var(--dim); font-weight: 400; text-align: right; padding:
 table.wind td { text-align: right; padding: 2px 3px; }
 table.wind tr.here td { background: #16202b; color: var(--green); }
 table.wind th:first-child, table.wind td:first-child { text-align: left; }
+.fc-tip { background: #16222f; border: 1px solid #34485e; color: var(--hi); font-family: var(--mono); font-size: 10px; box-shadow: none; }
+.fc-tip::before { display: none; }

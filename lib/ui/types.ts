@@ -11,7 +11,6 @@ export interface FleetBalloon {
   launchedAt: number;
   packetAt: number | null;
   track: [number, number][];
-  forecast: [number, number][];
 }
 
 export interface FleetResponse {

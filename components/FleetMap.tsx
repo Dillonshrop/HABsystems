@@ -64,7 +64,7 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
     if (el.current) el.current.style.cursor = launchMode ? "crosshair" : "";
   }, [launchMode]);
 
-  // Fleet: flown tracks and markers; the GFS forecast track shows only for the selected balloon.
+  // Fleet: flown tracks and markers. Forecasts are drawn for the selected balloon only (below).
   useEffect(() => {
     const g = fleetLayer.current;
     if (!g || !fleet) return;
@@ -74,16 +74,6 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
       const landed = b.status === "landed";
       if (!(sel && detail)) {
         L.polyline(unwrap(b.track), { color: YELLOW, weight: sel ? 2.5 : 1.8, opacity: landed ? 0.35 : sel ? 1 : 0.75, interactive: false }).addTo(g);
-      }
-      if (sel && !landed && b.forecast.length > 1) {
-        const f = unwrap([[b.lat, b.lon], ...b.forecast]);
-        // keep the forecast continuous with the end of the unwrapped track
-        const endLon = unwrap(b.track).at(-1)?.[1] ?? b.lon;
-        const shift = endLon - f[0][1];
-        L.polyline(
-          f.map(([la, lo]) => [la, lo + shift] as [number, number]),
-          { color: YELLOW, weight: 2, opacity: 0.95, dashArray: "2 6", interactive: false },
-        ).addTo(g);
       }
       const endLon = unwrap(b.track).at(-1)?.[1] ?? b.lon;
       L.circleMarker([b.lat, endLon], {
@@ -105,7 +95,7 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
     }
   }, [fleet, selected, detail]);
 
-  // Selected balloon: full-resolution track + GFS spaghetti.
+  // Selected balloon: full-resolution track, GFS forecast (ascent/descent emphasized), GFS spaghetti.
   useEffect(() => {
     const g = selLayer.current;
     if (!g) return;
@@ -128,6 +118,44 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
         }).addTo(g);
       }
     }
+
+    // Forecast: dense dashes where the balloon is climbing/sinking, sparse dashes at float,
+    // plus a tick every 2 km of altitude crossed (hover for altitude and time).
+    const fp = detail.prediction?.path ?? [];
+    if (detail.state.status !== "landed" && fp.length > 1) {
+      const pts = unwrap(fp.map((p) => [p[1], p[2]] as [number, number]));
+      const sh = shiftFor(pts);
+      const ll = pts.map(([a, b]) => [a, b + sh] as [number, number]);
+      let seg: [number, number][] = [ll[0]];
+      let segVertical: boolean | null = null;
+      const flush = () => {
+        if (seg.length > 1) {
+          L.polyline(seg, segVertical
+            ? { color: YELLOW, weight: 2.6, opacity: 1, dashArray: "1 4", interactive: false }
+            : { color: YELLOW, weight: 2, opacity: 0.9, dashArray: "2 7", interactive: false }).addTo(g);
+        }
+      };
+      for (let i = 1; i < fp.length; i++) {
+        const rate = Math.abs(fp[i][3] - fp[i - 1][3]) / Math.max(1, (fp[i][0] - fp[i - 1][0]) / 1000);
+        const vertical = rate > 0.5;
+        if (segVertical !== null && vertical !== segVertical) {
+          flush();
+          seg = [ll[i - 1]];
+        }
+        segVertical = vertical;
+        seg.push(ll[i]);
+        const band = (z: number) => Math.floor(z / 2000);
+        if (vertical && band(fp[i][3]) !== band(fp[i - 1][3])) {
+          const z = Math.max(band(fp[i][3]), band(fp[i - 1][3])) * 2000;
+          const mins = Math.round((fp[i][0] - fp[0][0]) / 60000);
+          L.circleMarker(ll[i], { radius: 2.5, color: YELLOW, weight: 1, fillColor: "#0e1a26", fillOpacity: 1, bubblingMouseEvents: false })
+            .bindTooltip(`${(z / 1000).toFixed(0)} km · T+${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, "0")}`, { direction: "top", className: "fc-tip" })
+            .addTo(g);
+        }
+      }
+      flush();
+    }
+
     if (centered.current !== detail.id && map.current) {
       centered.current = detail.id;
       map.current.panTo([detail.state.lat, endLon]);
