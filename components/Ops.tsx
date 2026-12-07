@@ -87,6 +87,7 @@ export default function Ops() {
           setLaunching(false);
           setSelected(id);
         }}
+        onDeselect={() => setSelected(null)}
         launchMode={launching}
         launchPoint={launchPoint}
         onPickLaunch={setLaunchPoint}

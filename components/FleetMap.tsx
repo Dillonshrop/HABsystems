@@ -20,19 +20,20 @@ interface Props {
   selected: string | null;
   detail: BalloonDetail | null;
   onSelect: (id: string) => void;
+  onDeselect: () => void;
   launchMode: boolean;
   launchPoint: [number, number] | null;
   onPickLaunch: (p: [number, number]) => void;
 }
 
-export default function FleetMap({ fleet, selected, detail, onSelect, launchMode, launchPoint, onPickLaunch }: Props) {
+export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect, launchMode, launchPoint, onPickLaunch }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const fleetLayer = useRef<L.LayerGroup | null>(null);
   const selLayer = useRef<L.LayerGroup | null>(null);
   const launchLayer = useRef<L.LayerGroup | null>(null);
-  const cb = useRef({ onSelect, onPickLaunch, launchMode });
-  cb.current = { onSelect, onPickLaunch, launchMode };
+  const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode });
+  cb.current = { onSelect, onDeselect, onPickLaunch, launchMode };
   const centered = useRef<string | null>(null);
 
   useEffect(() => {
@@ -47,8 +48,10 @@ export default function FleetMap({ fleet, selected, detail, onSelect, launchMode
     fleetLayer.current = L.layerGroup().addTo(m);
     selLayer.current = L.layerGroup().addTo(m);
     launchLayer.current = L.layerGroup().addTo(m);
+    // Balloon markers don't bubble clicks, so a map click means empty space: pick a launch point, or deselect.
     m.on("click", (e) => {
       if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
+      else cb.current.onDeselect();
     });
     map.current = m;
     return () => {
@@ -61,7 +64,7 @@ export default function FleetMap({ fleet, selected, detail, onSelect, launchMode
     if (el.current) el.current.style.cursor = launchMode ? "crosshair" : "";
   }, [launchMode]);
 
-  // Fleet: flown tracks, forecast tracks, markers.
+  // Fleet: flown tracks and markers; the GFS forecast track shows only for the selected balloon.
   useEffect(() => {
     const g = fleetLayer.current;
     if (!g || !fleet) return;
@@ -70,16 +73,16 @@ export default function FleetMap({ fleet, selected, detail, onSelect, launchMode
       const sel = b.id === selected;
       const landed = b.status === "landed";
       if (!(sel && detail)) {
-        L.polyline(unwrap(b.track), { color: YELLOW, weight: sel ? 2.5 : 1.8, opacity: landed ? 0.35 : sel ? 1 : 0.75 }).addTo(g);
+        L.polyline(unwrap(b.track), { color: YELLOW, weight: sel ? 2.5 : 1.8, opacity: landed ? 0.35 : sel ? 1 : 0.75, interactive: false }).addTo(g);
       }
-      if (!landed && b.forecast.length > 1) {
+      if (sel && !landed && b.forecast.length > 1) {
         const f = unwrap([[b.lat, b.lon], ...b.forecast]);
         // keep the forecast continuous with the end of the unwrapped track
         const endLon = unwrap(b.track).at(-1)?.[1] ?? b.lon;
         const shift = endLon - f[0][1];
         L.polyline(
           f.map(([la, lo]) => [la, lo + shift] as [number, number]),
-          { color: YELLOW, weight: 2, opacity: sel ? 0.95 : 0.6, dashArray: "2 6" },
+          { color: YELLOW, weight: 2, opacity: 0.95, dashArray: "2 6", interactive: false },
         ).addTo(g);
       }
       const endLon = unwrap(b.track).at(-1)?.[1] ?? b.lon;
@@ -89,6 +92,7 @@ export default function FleetMap({ fleet, selected, detail, onSelect, launchMode
         weight: 1.5,
         fillColor: sel ? "#e8eef3" : "#2a3a4c",
         fillOpacity: 1,
+        bubblingMouseEvents: false,
       })
         .on("click", () => cb.current.onSelect(b.id))
         .addTo(g);
@@ -110,12 +114,12 @@ export default function FleetMap({ fleet, selected, detail, onSelect, launchMode
     const tr = unwrap(detail.track.map((p) => [p[1], p[2]] as [number, number]));
     const endLon = tr.at(-1)?.[1] ?? detail.state.lon;
     const shiftFor = (pts: [number, number][]) => (pts.length ? endLon - pts[0][1] : 0);
-    L.polyline(tr, { color: YELLOW, weight: 2.5 }).addTo(g);
+    L.polyline(tr, { color: YELLOW, weight: 2.5, interactive: false }).addTo(g);
     for (const sp of detail.prediction?.spaghetti ?? []) {
       const pts = unwrap(sp.path.map((p) => [p[1], p[2]] as [number, number]));
       const sh = shiftFor(pts);
       const shifted = pts.map(([a, b]) => [a, b + sh] as [number, number]);
-      L.polyline(shifted, { color: altColor(sp.alt), weight: 1.2, opacity: 0.8 }).addTo(g);
+      L.polyline(shifted, { color: altColor(sp.alt), weight: 1.2, opacity: 0.8, interactive: false }).addTo(g);
       const last = shifted.at(-1);
       if (last) {
         L.marker(last, {
