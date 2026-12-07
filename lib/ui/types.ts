@@ -1,0 +1,36 @@
+import type { BalloonRecord, CommandRecord } from "../store/types";
+
+export interface FleetBalloon {
+  id: string;
+  status: string;
+  lat: number;
+  lon: number;
+  alt: number;
+  vz: number;
+  ballast: number;
+  launchedAt: number;
+  packetAt: number | null;
+  track: [number, number][];
+  forecast: [number, number][];
+}
+
+export interface FleetResponse {
+  now: number;
+  lastTick: number | null;
+  lastWeather: number | null;
+  modelRuns: Record<string, number> | null;
+  balloons: FleetBalloon[];
+}
+
+export interface WindLevel {
+  level: number;
+  z: number;
+  models: Record<string, { spd: number; dir: number }>;
+  median: { spd: number; dir: number };
+}
+
+export interface BalloonDetail extends BalloonRecord {
+  track: [number, number, number, number, number][]; // t, lat, lon, alt, vz
+  commands: CommandRecord[];
+  windColumn: WindLevel[];
+}
