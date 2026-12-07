@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { WindNode } from "../wind/types";
 import type { BalloonRecord, CommandRecord, Store, TrackPoint } from "./types";
@@ -17,7 +18,8 @@ interface Db {
   nextCommandId: number;
 }
 
-const FILE = path.join(process.cwd(), ".data", "db.json");
+// Serverless filesystems are read-only except the temp dir; this store is a dev/demo fallback there.
+const FILE = process.env.VERCEL ? path.join(os.tmpdir(), "hab-db.json") : path.join(process.cwd(), ".data", "db.json");
 
 function load(): Db {
   try {
@@ -43,8 +45,12 @@ function persist() {
     const now = Date.now();
     for (const [k, n] of Object.entries(d.nodes)) if (now - n.fetchedAt > 86400000) delete d.nodes[k];
     d.track = d.track.filter((p) => now - p.t < 14 * 86400000);
-    fs.mkdirSync(path.dirname(FILE), { recursive: true });
-    fs.writeFileSync(FILE, JSON.stringify(d));
+    try {
+      fs.mkdirSync(path.dirname(FILE), { recursive: true });
+      fs.writeFileSync(FILE, JSON.stringify(d));
+    } catch (e) {
+      console.error("memory store persist failed:", (e as Error).message);
+    }
   }, 1000);
 }
 
