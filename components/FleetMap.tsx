@@ -24,9 +24,10 @@ interface Props {
   launchMode: boolean;
   launchPoint: [number, number] | null;
   onPickLaunch: (p: [number, number]) => void;
+  showSpaghetti: boolean;
 }
 
-export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect, launchMode, launchPoint, onPickLaunch }: Props) {
+export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect, launchMode, launchPoint, onPickLaunch, showSpaghetti }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const fleetLayer = useRef<L.LayerGroup | null>(null);
@@ -110,7 +111,7 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
     const endLon = tr.at(-1)?.[1] ?? detail.state.lon;
     const shiftFor = (pts: [number, number][]) => (pts.length ? endLon - pts[0][1] : 0);
     L.polyline(tr, { color: YELLOW, weight: 2.5, interactive: false }).addTo(g);
-    for (const sp of detail.prediction?.spaghetti ?? []) {
+    for (const sp of showSpaghetti ? (detail.prediction?.spaghetti ?? []) : []) {
       const pts = unwrap(sp.path.map((p) => [p[1], p[2]] as [number, number]));
       const sh = shiftFor(pts);
       const shifted = pts.map(([a, b]) => [a, b + sh] as [number, number]);
@@ -165,7 +166,7 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
       centered.current = detail.id;
       map.current.panTo([detail.state.lat, endLon]);
     }
-  }, [detail, selected]);
+  }, [detail, selected, showSpaghetti]);
 
   useEffect(() => {
     if (!selected) centered.current = null;

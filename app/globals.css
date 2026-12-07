@@ -58,6 +58,7 @@ button, input, select { font-family: var(--mono); font-size: 12px; }
 .btn.primary { border-color: var(--green); color: var(--green); }
 .btn.danger:hover { border-color: var(--red); color: var(--red); }
 .btn.ghost { background: none; border-color: transparent; color: var(--dim); }
+.btn.off { color: var(--dim); }
 .in { background: #0c1622; border: 1px solid var(--line2); color: var(--hi); padding: 6px 7px; width: 100%; }
 .in:focus { outline: none; border-color: var(--green); }
 .field { display: flex; flex-direction: column; gap: 3px; }

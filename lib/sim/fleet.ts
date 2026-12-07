@@ -20,7 +20,7 @@ import {
   type Prediction,
   type TrackPoint,
 } from "../store";
-import { WindField } from "../wind/field";
+import { WindField, sharedField } from "../wind/field";
 import { ALL_MODELS, GLOBAL_MODELS, PREDICTION_MODEL } from "../wind/models";
 import { fetchElevation, fetchModelRuns, fetchNodes } from "../wind/openmeteo";
 
@@ -174,14 +174,16 @@ export async function tick(now = Date.now()) {
     const target = Math.floor(now / MIN) * MIN;
     const balloons = (await store.getBalloons({ active: true })).filter((b) => b.state.t < target);
     const cmds = await store.getQueuedCommands(balloons.map((b) => b.id));
-    const field = new WindField();
+    const field = sharedField();
     const track: TrackPoint[] = [];
     for (const b of balloons) track.push(...(await advanceBalloon(b, target, field, cmds, deadline)));
+    // Fresh GFS forecast from every new packet, so the predicted track moves with the balloon.
+    const predicted = await repredict(balloons, field, cmds, deadline + 10_000);
     await store.saveBalloons(balloons);
     await store.addTrack(track);
     await store.updateCommands(cmds.filter((c) => c.status !== "queued"));
     await store.setMeta("last_tick", Date.now());
-    return { skipped: false, advanced: balloons.length, points: track.length, nodesFetched: field.fetchedCount };
+    return { skipped: false, advanced: balloons.length, predicted, points: track.length, nodesFetched: field.fetchedCount };
   } finally {
     await store.unlock("tick");
   }
@@ -279,26 +281,31 @@ async function predict(rec: BalloonRecord, field: WindField, cmds: CommandRecord
   return { computedAt: Date.now(), model, modelRun: gfsRun, path, spaghetti: tr.map((x) => ({ alt: x.target, path: x.path })) };
 }
 
-async function repredict(recs: BalloonRecord[], field = new WindField()) {
+/** Recompute GFS predictions in place; stops early (leaving older predictions) if the deadline passes. */
+async function repredict(recs: BalloonRecord[], field = sharedField(), cmds?: CommandRecord[], deadline = Infinity) {
   const store = getStore();
   const runs = (await store.getMeta<Record<string, number>>("model_runs")) ?? {};
-  const cmds = await store.getQueuedCommands(recs.map((r) => r.id));
+  cmds ??= await store.getQueuedCommands(recs.map((r) => r.id));
+  const queued = cmds.filter((c) => c.status === "queued");
+  let n = 0;
   for (const r of recs) {
     if (r.state.status === "landed") continue;
+    if (Date.now() > deadline) break;
     try {
-      r.prediction = await predict(r, field, cmds, runs[PREDICTION_MODEL.id] ?? null);
+      r.prediction = await predict(r, field, queued, runs[PREDICTION_MODEL.id] ?? null);
+      n++;
     } catch (e) {
       console.error(`prediction failed for ${r.id}:`, (e as Error).message);
     }
   }
-  return field;
+  return n;
 }
 
 // ---------------------------------------------------------------- 15-minute weather poll
 
 /**
  * Poll Open-Meteo model metadata; refetch any wind node near an active balloon that predates the
- * newest run of one of its models; then recompute GFS predictions.
+ * newest run of one of its models.
  */
 export async function refreshWeather() {
   const store = getStore();
@@ -309,7 +316,7 @@ export async function refreshWeather() {
     await store.setMeta("model_runs", runs);
 
     const balloons = await store.getBalloons({ active: true });
-    const field = new WindField();
+    const field = sharedField();
     const keys = [...new Set(balloons.flatMap((b) => field.keysFor("truth", b.state.lat, b.state.lon)))];
     const nodes = await store.getNodes(keys);
     const have = new Map(nodes.map((n) => [n.key, n]));
@@ -327,8 +334,7 @@ export async function refreshWeather() {
       refetched = fresh.length;
       for (const n of fresh) field.nodes.set(n.key, n);
     }
-    await repredict(balloons, field);
-    await store.saveBalloons(balloons.map((b) => ({ ...b, updatedAt: Date.now() })));
+    // Predictions pick up the new run on the next minute tick (predict() refetches GFS nodes older than it).
     await store.setMeta("last_weather", Date.now());
     return { skipped: false, runs, truthNodesRefetched: refetched, predNodesFetched: field.fetchedCount };
   } finally {
@@ -384,7 +390,7 @@ export async function launch(input: LaunchInput) {
 
   const now = Date.now();
   const ground = await terrain(lat, lon);
-  const field = new WindField();
+  const field = sharedField();
   try {
     await field.ensure(field.keysFor("truth", lat, lon), now);
   } catch (e) {
@@ -523,7 +529,7 @@ export async function balloonDetail(id: string) {
   const commands = await store.getCommands(id);
 
   // Wind column by model at the balloon's position, for the flight-control desk.
-  const field = new WindField();
+  const field = sharedField();
   let windColumn: { level: number; z: number; models: Record<string, { spd: number; dir: number }>; median: { spd: number; dir: number } }[] = [];
   try {
     const keys = field.keysFor("truth", rec.state.lat, rec.state.lon);

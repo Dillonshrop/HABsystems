@@ -24,12 +24,14 @@ export default function Ops() {
   const [launchPoint, setLaunchPoint] = useState<[number, number] | null>(null);
   const [units, setUnits] = useState<Units>("imperial");
   const [token, setToken] = useState("");
+  const [showSpaghetti, setShowSpaghetti] = useState(true);
   const [now, setNow] = useState(0); // set after mount to avoid a hydration mismatch
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     setUnits((localStorage.getItem("hab.units") as Units) || "imperial");
     setToken(localStorage.getItem("hab.token") || "");
+    setShowSpaghetti(localStorage.getItem("hab.spaghetti") !== "off");
     setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
@@ -38,6 +40,12 @@ export default function Ops() {
   const saveUnits = (u: Units) => {
     setUnits(u);
     localStorage.setItem("hab.units", u);
+  };
+  const toggleSpaghetti = () => {
+    setShowSpaghetti((v) => {
+      localStorage.setItem("hab.spaghetti", v ? "off" : "on");
+      return !v;
+    });
   };
   const saveToken = (t: string) => {
     setToken(t);
@@ -106,6 +114,7 @@ export default function Ops() {
         launchMode={launching}
         launchPoint={launchPoint}
         onPickLaunch={setLaunchPoint}
+        showSpaghetti={showSpaghetti}
       />
 
       <div className="topbar">
@@ -117,6 +126,9 @@ export default function Ops() {
         </span>
         <button className="btn" onClick={() => saveUnits(units === "imperial" ? "metric" : "imperial")}>
           {units === "imperial" ? "FT / KT" : "M / MS"}
+        </button>
+        <button className={`btn${showSpaghetti ? "" : " off"}`} onClick={toggleSpaghetti} title="Show or hide GFS spaghetti trajectories">
+          SPAGHETTI {showSpaghetti ? "ON" : "OFF"}
         </button>
         <button
           className="btn primary"

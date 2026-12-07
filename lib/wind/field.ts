@@ -93,25 +93,39 @@ export class WindField {
   nodes = new Map<string, WindNode>();
   fetchedCount = 0;
 
-  /** Make sure every key is loaded and covers time tMs; fetch from Open-Meteo when missing or out of range. */
+  /**
+   * Make sure every key is loaded, fresh (fetched after minFetchedAt) and covers time tMs.
+   * Memory first, then the store (another instance may already have refreshed it), then Open-Meteo.
+   */
   async ensure(keys: string[], tMs: number, opts: { minFetchedAt?: number } = {}) {
     const tSec = tMs / 1000;
-    const want = [...new Set(keys)];
-    const notLoaded = want.filter((k) => !this.nodes.has(k));
-    if (notLoaded.length) {
-      for (const n of await getStore().getNodes(notLoaded)) this.nodes.set(n.key, n);
+    const stale = (n: WindNode | undefined) =>
+      !n ||
+      !n.times.length ||
+      (opts.minFetchedAt !== undefined && n.fetchedAt < opts.minFetchedAt) ||
+      tSec < n.times[0] - 3600 ||
+      tSec > n.times[n.times.length - 1] + 1800;
+
+    let need = [...new Set(keys)].filter((k) => stale(this.nodes.get(k)));
+    if (!need.length) return;
+    for (const n of await getStore().getNodes(need)) {
+      const mine = this.nodes.get(n.key);
+      // Take the stored copy if it's fresh, or as a fallback if we have nothing at all.
+      if (!stale(n) || !mine) this.nodes.set(n.key, n);
     }
-    const stale = want.filter((k) => {
-      const n = this.nodes.get(k);
-      if (!n || !n.times.length) return true;
-      if (opts.minFetchedAt !== undefined && n.fetchedAt < opts.minFetchedAt) return true;
-      return tSec < n.times[0] - 3600 || tSec > n.times[n.times.length - 1] + 1800;
-    });
-    if (!stale.length) return;
-    const fresh = await fetchNodes(stale);
+    need = need.filter((k) => stale(this.nodes.get(k)));
+    if (!need.length) return;
+    const fresh = await fetchNodes(need);
     this.fetchedCount += fresh.length;
     for (const n of fresh) this.nodes.set(n.key, n);
     await getStore().saveNodes(fresh);
+  }
+
+  /** Drop nodes not fetched in the last day (keeps a long-lived shared field bounded). */
+  prune(maxNodes = 4000) {
+    const cutoff = Date.now() - 86400_000;
+    for (const [k, n] of this.nodes) if (n.fetchedAt < cutoff) this.nodes.delete(k);
+    if (this.nodes.size > maxNodes) this.nodes.clear();
   }
 
   keysFor(kind: Kind, lat: number, lon: number) {
@@ -163,4 +177,15 @@ export class WindField {
     }
     return [...ids];
   }
+}
+
+/**
+ * One field per server instance, reused across ticks and requests: warm instances read wind nodes from
+ * the store only when they're missing or a newer model run has been published.
+ */
+const g = globalThis as unknown as { __habField?: WindField };
+export function sharedField() {
+  if (!g.__habField) g.__habField = new WindField();
+  g.__habField.prune();
+  return g.__habField;
 }
