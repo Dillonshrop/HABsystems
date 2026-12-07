@@ -62,7 +62,7 @@ select cron.schedule('hab-tick', '* * * * *', $$
 select cron.schedule('hab-weather', '*/15 * * * *', $$
   select net.http_get('https://YOUR-APP.vercel.app/api/cron/weather',
     headers => '{"Authorization": "Bearer YOUR_CRON_SECRET"}'::jsonb, timeout_milliseconds => 60000) $$);
-select cron.schedule('hab-prune', '17 3 * * *', $$ select prune_old_data() $$);
+select cron.schedule('hab-prune', '17 3 * * *', $$ select hab_prune_old_data() $$);
 ```
 
 ## Notes and limits

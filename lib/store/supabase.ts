@@ -114,22 +114,22 @@ async function all<T>(q: (from: number, to: number) => PromiseLike<{ data: T[] |
 
 export const supabaseStore: Store = {
   async getBalloons(opts) {
-    let q = sb().from("balloons").select("*");
+    let q = sb().from("hab_balloons").select("*");
     if (opts?.active) q = q.neq("status", "landed");
     return (check(await q.order("id")) as BalloonRow[]).map(toRec);
   },
   async getBalloon(id) {
-    const r = check(await sb().from("balloons").select("*").eq("id", id).maybeSingle()) as BalloonRow | null;
+    const r = check(await sb().from("hab_balloons").select("*").eq("id", id).maybeSingle()) as BalloonRow | null;
     return r ? toRec(r) : null;
   },
   async saveBalloons(bs) {
-    if (bs.length) check(await sb().from("balloons").upsert(bs.map(toRow)));
+    if (bs.length) check(await sb().from("hab_balloons").upsert(bs.map(toRow)));
   },
   async addTrack(points) {
     if (!points.length) return;
     check(
       await sb()
-        .from("track_points")
+        .from("hab_track_points")
         .upsert(
           points.map((p) => ({ balloon_id: p.balloonId, t: iso(p.t), lat: p.lat, lon: p.lon, alt: p.alt, vz: p.vz, coarse: p.coarse })),
           { onConflict: "balloon_id,t" },
@@ -138,7 +138,7 @@ export const supabaseStore: Store = {
   },
   async getTrack(id, sinceMs, coarseOnly) {
     const rows = await all<TrackRow>((a, b) => {
-      let q = sb().from("track_points").select("*").eq("balloon_id", id).gte("t", iso(sinceMs));
+      let q = sb().from("hab_track_points").select("*").eq("balloon_id", id).gte("t", iso(sinceMs));
       if (coarseOnly) q = q.eq("coarse", true);
       return q.order("t").range(a, b);
     });
@@ -147,23 +147,23 @@ export const supabaseStore: Store = {
   async getCoarseTracks(ids, sinceMs) {
     if (!ids.length) return [];
     const rows = await all<TrackRow>((a, b) =>
-      sb().from("track_points").select("*").in("balloon_id", ids).eq("coarse", true).gte("t", iso(sinceMs)).order("t").range(a, b),
+      sb().from("hab_track_points").select("*").in("balloon_id", ids).eq("coarse", true).gte("t", iso(sinceMs)).order("t").range(a, b),
     );
     return rows.map(toTrack);
   },
   async getCommands(id) {
-    const rows = check(await sb().from("commands").select("*").eq("balloon_id", id).order("id", { ascending: false }).limit(50)) as CommandRow[];
+    const rows = check(await sb().from("hab_commands").select("*").eq("balloon_id", id).order("id", { ascending: false }).limit(50)) as CommandRow[];
     return rows.map(toCmd);
   },
   async getQueuedCommands(ids) {
     if (!ids.length) return [];
-    const rows = check(await sb().from("commands").select("*").in("balloon_id", ids).eq("status", "queued")) as CommandRow[];
+    const rows = check(await sb().from("hab_commands").select("*").in("balloon_id", ids).eq("status", "queued")) as CommandRow[];
     return rows.map(toCmd);
   },
   async addCommand(c) {
     const r = check(
       await sb()
-        .from("commands")
+        .from("hab_commands")
         .insert({ balloon_id: c.balloonId, command: c.command, created_at: iso(c.createdAt), deliver_at: iso(c.deliverAt), status: c.status })
         .select()
         .single(),
@@ -174,7 +174,7 @@ export const supabaseStore: Store = {
     for (const c of cs) {
       check(
         await sb()
-          .from("commands")
+          .from("hab_commands")
           .update({ status: c.status, executed_at: c.executedAt ? iso(c.executedAt) : null })
           .eq("id", c.id),
       );
@@ -184,7 +184,7 @@ export const supabaseStore: Store = {
     if (!keys.length) return [];
     const out: WindNode[] = [];
     for (let i = 0; i < keys.length; i += 100) {
-      const rows = check(await sb().from("wind_nodes").select("data").in("key", keys.slice(i, i + 100))) as { data: WindNode }[];
+      const rows = check(await sb().from("hab_wind_nodes").select("data").in("key", keys.slice(i, i + 100))) as { data: WindNode }[];
       out.push(...rows.map((r) => r.data));
     }
     return out;
@@ -193,22 +193,22 @@ export const supabaseStore: Store = {
     for (let i = 0; i < nodes.length; i += 50) {
       check(
         await sb()
-          .from("wind_nodes")
+          .from("hab_wind_nodes")
           .upsert(nodes.slice(i, i + 50).map((n) => ({ key: n.key, fetched_at: iso(n.fetchedAt), data: n }))),
       );
     }
   },
   async getMeta<T>(key: string) {
-    const r = check(await sb().from("meta").select("value").eq("key", key).maybeSingle()) as { value: T } | null;
+    const r = check(await sb().from("hab_meta").select("value").eq("key", key).maybeSingle()) as { value: T } | null;
     return r?.value ?? null;
   },
   async setMeta(key, value) {
-    check(await sb().from("meta").upsert({ key, value }));
+    check(await sb().from("hab_meta").upsert({ key, value }));
   },
   async tryLock(name, ttlMs) {
-    return check(await sb().rpc("try_lock", { lock_name: name, ttl_ms: ttlMs })) as boolean;
+    return check(await sb().rpc("hab_try_lock", { lock_name: name, ttl_ms: ttlMs })) as boolean;
   },
   async unlock(name) {
-    check(await sb().from("locks").delete().eq("name", name));
+    check(await sb().from("hab_locks").delete().eq("name", name));
   },
 };
