@@ -26,6 +26,7 @@ export interface BalloonParams {
   ballastRate: number; // kg/s hopper release rate
   superheatDay: number; // K gas superheat in full sun at float
   superheatNight: number; // K (negative) gas deficit at night
+  chuteCdA?: number; // m², inline parachute drag area (inflates only when falling)
 }
 
 export const DEFAULT_PARAMS: BalloonParams = {
@@ -39,6 +40,7 @@ export const DEFAULT_PARAMS: BalloonParams = {
   ballastRate: 0.02,
   superheatDay: 9,
   superheatNight: -3,
+  chuteCdA: 1.5, // ~1.2 m canopy: 5–8 m/s near the ground after termination
 };
 
 export type FlightStatus = "ascending" | "float" | "descending" | "landed" | "terminated";
@@ -65,6 +67,7 @@ export interface BalloonState {
   holdClock: number; // s since last hold-controller decision
   gasVented: number; // kg, cumulative (commanded + spill)
   ballastDropped: number; // kg, cumulative
+  landedAt?: number; // ms epoch of touchdown
 }
 
 export interface Derived {
@@ -112,7 +115,9 @@ function deriv(y: Y, s: BalloonState, p: BalloonParams, col: EnvColumn | null, s
   const mass = p.envelopeMass + p.payloadMass + s.ballast + y.mg;
   const buoy = env.rho * V * G0;
   const weight = mass * G0;
-  const drag = -0.5 * env.rho * p.cd * area * y.vz * Math.abs(y.vz);
+  // Envelope drag, plus the inline parachute once the train is falling (it stays collapsed going up).
+  const cdA = p.cd * area + (y.vz < 0 ? (p.chuteCdA ?? 1.5) : 0);
+  const drag = -0.5 * env.rho * cdA * y.vz * Math.abs(y.vz);
   const virtualMass = mass + 0.5 * env.rho * V;
   let dvz = (buoy - weight + drag) / virtualMass;
   if (y.z <= s.ground && dvz < 0 && y.vz <= 0) dvz = 0; // resting on the ground
@@ -199,6 +204,7 @@ export function step(s: BalloonState, p: BalloonParams, col: EnvColumn | null, d
     // A balloon that has flown and come back down has landed.
     if (s.status === "descending" || s.status === "terminated" || s.status === "float") {
       s.status = "landed";
+      s.landedAt = s.t;
       s.ventRemaining = 0;
       s.ballastQueue = 0;
     }

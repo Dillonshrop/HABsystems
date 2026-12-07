@@ -30,6 +30,7 @@ button, input, select { font-family: var(--mono); font-size: 12px; }
 
 .lbl { background: #16222f; border: 1px solid #34485e; color: #9fb0bf; font-size: 10px; padding: 1px 4px; white-space: nowrap; font-family: var(--mono); }
 .lbl.sel { color: #0c1622; background: var(--green); border-color: var(--green); }
+.lbl.landed { color: #6b7682; background: #141c25; border-color: #28333f; }
 .spag-lbl { color: #9fb0bf; font-size: 10px; font-family: var(--mono); white-space: nowrap; }
 
 .side { position: absolute; left: 0; top: 0; bottom: 0; width: 340px; background: var(--panel); border-right: 1px solid var(--line); z-index: 800; display: flex; flex-direction: column; }

@@ -10,6 +10,7 @@ export interface FleetBalloon {
   ballast: number;
   launchedAt: number;
   packetAt: number | null;
+  landedAt: number | null;
   track: [number, number][];
 }
 

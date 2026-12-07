@@ -28,6 +28,7 @@ const MIN = 60_000;
 const DT = 1; // s, truth integration step
 const MAX_CATCHUP_MS = 6 * 3600_000;
 const PRED_HORIZON_MS = 24 * 3600_000;
+const LANDED_RETENTION_MS = 10 * 86400_000;
 const SPAGHETTI_ALTS = [8000, 10000, 12000, 14000, 16000, 18000, 20000, 22000];
 
 const SOLAR_PEAK_W = 15;
@@ -474,8 +475,15 @@ export async function cancelCommand(id: string, commandId: number) {
 
 export async function fleetView() {
   const store = getStore();
-  const balloons = await store.getBalloons();
-  const since = Date.now() - 4 * 86400_000;
+  const now = Date.now();
+  // Landed balloons stay on the map (greyed) for 10 days after touchdown, then drop off.
+  const balloons = (await store.getBalloons()).filter((b) => {
+    if (b.state.status !== "landed") return true;
+    const landedAt = b.state.landedAt ?? b.lastPacket?.t ?? b.updatedAt;
+    return now - landedAt < LANDED_RETENTION_MS;
+  });
+  // Whole flights (coarse, every 10 min), capped at 30 days back.
+  const since = Math.max(now - 30 * 86400_000, Math.min(now, ...balloons.map((b) => b.launchedAt)));
   const tracks = await store.getCoarseTracks(balloons.map((b) => b.id), since);
   const byId = new Map<string, [number, number][]>();
   for (const p of tracks) {
@@ -500,6 +508,7 @@ export async function fleetView() {
         ballast: b.lastPacket?.ballast ?? b.state.ballast,
         launchedAt: b.launchedAt,
         packetAt: b.lastPacket?.t ?? null,
+        landedAt: b.state.landedAt ?? (b.state.status === "landed" ? (b.lastPacket?.t ?? b.updatedAt) : null),
         track: tr,
       };
     }),

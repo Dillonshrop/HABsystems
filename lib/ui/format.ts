@@ -30,6 +30,14 @@ export function clock(ms: number) {
   return `${p(d)}:${p(h)}:${p(m)}:${p(sec)}`;
 }
 
+/** "2d 4h 13m" */
+export function duration(ms: number) {
+  const m = Math.max(0, Math.round(ms / 60000));
+  const d = Math.floor(m / 1440);
+  const h = Math.floor((m % 1440) / 60);
+  return `${d ? `${d}d ` : ""}${d || h ? `${h}h ` : ""}${m % 60}m`;
+}
+
 export function ago(ms: number) {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 90) return `${s}s ago`;

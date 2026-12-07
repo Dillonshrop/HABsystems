@@ -7,6 +7,7 @@ import {
   ago,
   altUnit,
   clock,
+  duration,
   fmtAlt,
   fmtLat,
   fmtRate,
@@ -64,6 +65,18 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
       <div style={{ fontFamily: "var(--sans)", fontSize: 15, color: "var(--hi)" }}>
         <span style={{ color: STATUS_COLOR[s.status] }}>{s.status.toUpperCase()}</span>
       </div>
+      {s.status === "landed" && (
+        <div className="box" style={{ margin: "8px 0 10px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div>
+            <div className="k">Touchdown</div>
+            <div style={{ color: "var(--hi)" }}>{s.landedAt ? `${new Date(s.landedAt).toISOString().slice(0, 16).replace("T", " ")}Z` : "—"}</div>
+            <div className="k" style={{ textTransform: "none" }}>Flight time {duration((s.landedAt ?? p.t) - d.launchedAt)}</div>
+          </div>
+          <a className="btn primary" href={`/api/balloon/${d.id}/kml`} download={`${d.id}-flight.kml`} style={{ textDecoration: "none" }}>
+            DOWNLOAD KML
+          </a>
+        </div>
+      )}
       <div className="k" style={{ marginBottom: 10, textTransform: "none" }}>
         {fmtLat(p.lat)}, {fmtLat(p.lon)} · from {d.launchSite.name}
       </div>
@@ -80,7 +93,7 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
       </div>
 
       <div className="k">Mission clock</div>
-      <div className="vl">{clock(now - d.launchedAt)}</div>
+      <div className="vl">{clock((s.landedAt ?? now) - d.launchedAt)}</div>
       <div className="k" style={{ textTransform: "none", marginBottom: 10 }}>day hr min sec</div>
 
       <div style={{ display: "flex", gap: 18, marginBottom: 10 }}>

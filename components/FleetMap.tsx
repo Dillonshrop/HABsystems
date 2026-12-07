@@ -73,21 +73,26 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
       const sel = b.id === selected;
       const landed = b.status === "landed";
       if (!(sel && detail)) {
-        L.polyline(unwrap(b.track), { color: YELLOW, weight: sel ? 2.5 : 1.8, opacity: landed ? 0.35 : sel ? 1 : 0.75, interactive: false }).addTo(g);
+        L.polyline(unwrap(b.track), {
+          color: landed && !sel ? "#8a96a3" : YELLOW,
+          weight: sel ? 2.5 : 1.8,
+          opacity: landed ? (sel ? 0.9 : 0.4) : sel ? 1 : 0.75,
+          interactive: false,
+        }).addTo(g);
       }
       const endLon = unwrap(b.track).at(-1)?.[1] ?? b.lon;
       L.circleMarker([b.lat, endLon], {
         radius: sel ? 6 : 4,
-        color: sel ? "#5fd37a" : landed ? "#56677a" : "#8fa0b1",
+        color: sel ? "#5fd37a" : landed ? "#4a5562" : "#8fa0b1",
         weight: 1.5,
-        fillColor: sel ? "#e8eef3" : "#2a3a4c",
+        fillColor: sel ? "#e8eef3" : landed ? "#6b7682" : "#2a3a4c",
         fillOpacity: 1,
         bubblingMouseEvents: false,
       })
         .on("click", () => cb.current.onSelect(b.id))
         .addTo(g);
       L.marker([b.lat, endLon], {
-        icon: L.divIcon({ className: "", html: `<span class="lbl${sel ? " sel" : ""}">${b.id}</span>`, iconAnchor: [-8, 8] }),
+        icon: L.divIcon({ className: "", html: `<span class="lbl${sel ? " sel" : landed ? " landed" : ""}">${b.id}${landed ? " · LANDED" : ""}</span>`, iconAnchor: [-8, 8] }),
         keyboard: false,
       })
         .on("click", () => cb.current.onSelect(b.id))
