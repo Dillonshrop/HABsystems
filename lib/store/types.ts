@@ -15,7 +15,10 @@ export interface Packet {
   volume: number; // m³
   fill: number;
   freeLift: number; // kg
-  ballast: number; // kg
+  ballast: number; // kg remaining
+  ballastDropped: number; // kg released since launch
+  ballastPct: number; // remaining as % of launch ballast
+  ballastQueue: number; // kg still pending in the hopper
   gasMass: number; // kg
   gasT: number; // K
   batteryPct: number;
@@ -24,7 +27,6 @@ export interface Packet {
   models: string[]; // models in the median at this position
   hold: { target: number; band: number } | null;
   ventRemaining: number;
-  ballastQueue: number;
 }
 
 export interface Power {

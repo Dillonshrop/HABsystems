@@ -62,6 +62,9 @@ function makePacket(rec: BalloonRecord, field: WindField, col: ReturnType<WindFi
     fill: d.fill,
     freeLift: d.freeLift,
     ballast: s.ballast,
+    ballastDropped: s.ballastDropped,
+    ballastPct: s.ballast + s.ballastDropped > 0 ? (100 * s.ballast) / (s.ballast + s.ballastDropped) : 0,
+    ballastQueue: s.ballastQueue,
     gasMass: s.gasMass,
     gasT: s.gasT,
     batteryPct: (100 * rec.power.batteryWh) / rec.power.capacityWh,
@@ -70,7 +73,6 @@ function makePacket(rec: BalloonRecord, field: WindField, col: ReturnType<WindFi
     models: field.modelsAt(s.lat, s.lon),
     hold: s.hold,
     ventRemaining: s.ventRemaining,
-    ballastQueue: s.ballastQueue,
   };
 }
 
@@ -495,7 +497,7 @@ export async function fleetView() {
         lon: b.state.lon,
         alt: b.state.alt,
         vz: b.state.vz,
-        ballast: b.state.ballast,
+        ballast: b.lastPacket?.ballast ?? b.state.ballast,
         launchedAt: b.launchedAt,
         packetAt: b.lastPacket?.t ?? null,
         track: tr,

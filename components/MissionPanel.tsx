@@ -109,7 +109,8 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
         </div>
         <div className="box" style={{ gridColumn: "span 2" }}>
           <div className="k">Ballast</div>
-          <div className="v">{Math.round((p.ballast / (p.ballast + s.ballastDropped || 1)) * 100)}% · {(p.ballast * 1000).toFixed(0)} g</div>
+          <div className="v">{Math.round(p.ballastPct ?? 100)}% · {(p.ballast * 1000).toFixed(0)} g</div>
+          {(p.ballastQueue ?? 0) > 0.0005 && <div className="k" style={{ color: "var(--amber)", textTransform: "none" }}>dropping · {(p.ballastQueue * 1000).toFixed(0)} g left</div>}
         </div>
       </div>
 

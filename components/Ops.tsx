@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import { ago, fmtAlt, fmtRate, STATUS_COLOR, type Units } from "@/lib/ui/format";
 import MissionPanel from "./MissionPanel";
@@ -9,7 +9,12 @@ import LaunchPanel from "./LaunchPanel";
 
 const FleetMap = dynamic(() => import("./FleetMap"), { ssr: false });
 
-const POLL_MS = 60_000; // balloon positions update once a minute
+/**
+ * Packets are generated on each whole minute by the sim tick. Refresh a few seconds after every minute
+ * boundary (time for the tick to finish) so the map and telemetry show each packet as soon as it exists.
+ */
+const PACKET_LAG_MS = 6_000;
+const msToNextPacket = () => 60_000 - ((Date.now() - PACKET_LAG_MS) % 60_000);
 
 export default function Ops() {
   const [fleet, setFleet] = useState<FleetResponse | null>(null);
@@ -55,18 +60,28 @@ export default function Ops() {
     if (r.ok) setDetail(await r.json());
   }, []);
 
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selected;
+
+  // One loop, aligned to packet arrival: fleet first (it runs any overdue tick), then the selected balloon.
   useEffect(() => {
-    loadFleet();
-    const t = setInterval(loadFleet, POLL_MS);
-    return () => clearInterval(t);
-  }, [loadFleet]);
+    let timer: ReturnType<typeof setTimeout>;
+    let alive = true;
+    const run = async () => {
+      await loadFleet();
+      if (selectedRef.current) await loadDetail(selectedRef.current);
+      if (alive) timer = setTimeout(run, msToNextPacket());
+    };
+    run();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [loadFleet, loadDetail]);
 
   useEffect(() => {
     setDetail(null);
-    if (!selected) return;
-    loadDetail(selected);
-    const t = setInterval(() => loadDetail(selected), POLL_MS);
-    return () => clearInterval(t);
+    if (selected) loadDetail(selected);
   }, [selected, loadDetail]);
 
   const refreshAll = useCallback(async () => {
