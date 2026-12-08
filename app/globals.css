@@ -182,3 +182,11 @@ button.tile:hover { border-color: #4a6178; background: #13202f; }
 
   .skewt-modal > div { width: 100vw; max-height: 100dvh; }
 }
+
+/* 3D globe (Cesium, all of its own UI off) */
+.globe3d { position: absolute; inset: 0; background: #05090e; }
+.globe3d-canvas { position: absolute; inset: 0; }
+.globe3d-canvas .cesium-viewer, .globe3d-canvas .cesium-widget, .globe3d-canvas canvas { width: 100%; height: 100%; }
+.globe3d-canvas .cesium-viewer-bottom, .globe3d-canvas .cesium-widget-credits, .globe3d-canvas .cesium-credit-lightbox-overlay { display: none !important; }
+.globe3d-msg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.globe3d-attr { position: absolute; right: 4px; bottom: 2px; z-index: 5; font-size: 10px; color: var(--dim); background: rgba(12, 22, 34, 0.7); padding: 1px 5px; pointer-events: none; }

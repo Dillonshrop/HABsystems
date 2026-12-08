@@ -13,6 +13,7 @@ import MenuDrawer, { type MapStyle, type Site } from "./MenuDrawer";
 import PathPlanner from "./PathPlanner";
 
 const FleetMap = dynamic(() => import("./FleetMap"), { ssr: false });
+const Globe3D = dynamic(() => import("./Globe3D"), { ssr: false });
 
 /**
  * Packets are generated on each whole minute by the sim tick. Refresh a few seconds after every minute
@@ -33,6 +34,7 @@ export default function Ops() {
   const [mapStyle, setMapStyle] = useState<MapStyle>("dark");
   const [radar, setRadar] = useState(false);
   const [clouds, setClouds] = useState(false);
+  const [globe, setGlobe] = useState(false); // 3D mode (Cesium globe) instead of the 2D map
   const [menuOpen, setMenuOpen] = useState(false);
   const [plannerOpen, setPlannerOpen] = useState(false);
   const [selectedSuggestion, setSelectedSuggestion] = useState<string | null>(null);
@@ -86,6 +88,7 @@ export default function Ops() {
     setMapStyle((localStorage.getItem("hab.map") as MapStyle) || "dark");
     setRadar(localStorage.getItem("hab.radar") === "on");
     setClouds(localStorage.getItem("hab.clouds") === "on");
+    setGlobe(localStorage.getItem("hab.3d") === "on");
     setSuggestKind(localStorage.getItem("hab.suggestKind") === "fixed" ? "fixed" : "dips");
     setShowAllTracks(localStorage.getItem("hab.allTracks") === "on");
     setShowLanded(localStorage.getItem("hab.landed") === "on");
@@ -104,6 +107,7 @@ export default function Ops() {
   const saveMapStyle = persist<MapStyle>(setMapStyle, "hab.map", (v) => v);
   const saveRadar = persist<boolean>(setRadar, "hab.radar", (v) => (v ? "on" : "off"));
   const saveClouds = persist<boolean>(setClouds, "hab.clouds", (v) => (v ? "on" : "off"));
+  const saveGlobe = persist<boolean>(setGlobe, "hab.3d", (v) => (v ? "on" : "off"));
   const saveSuggestKind = persist<"dips" | "fixed">(setSuggestKind, "hab.suggestKind", (v) => v);
   const saveAllTracks = persist<boolean>(setShowAllTracks, "hab.allTracks", (v) => (v ? "on" : "off"));
   const saveLanded = persist<boolean>(setShowLanded, "hab.landed", (v) => (v ? "on" : "off"));
@@ -231,6 +235,31 @@ export default function Ops() {
 
   return (
     <div className="app">
+      {globe ? (
+        <Globe3D
+          fleet={fleet}
+          selected={mapSelected}
+          detail={mapDetail}
+          onSelect={(id) => {
+            setLaunching(false);
+            setSelected(id);
+          }}
+          onDeselect={() => {
+            setSelected(null);
+            setMenuOpen(false);
+          }}
+          launchMode={launching}
+          launchPoint={launchPoint}
+          onPickLaunch={setLaunchPoint}
+          mapStyle={mapStyle}
+          units={units}
+          showLanded={showLanded}
+          scrubT={plannerOpen ? scrubT : null}
+          previewPath={plannerOpen ? previewPath : null}
+          replayT={detail?.state.status === "landed" ? replayT : null}
+          sites={sites}
+        />
+      ) : (
       <FleetMap
         fleet={fleet}
         selected={mapSelected}
@@ -267,6 +296,7 @@ export default function Ops() {
         previewPath={plannerOpen ? previewPath : null}
         replayT={detail?.state.status === "landed" ? replayT : null}
       />
+      )}
 
       <div className="topbar">
         <span className="chip" title={`Last simulation tick ${fleet?.lastTick ? ago(now - fleet.lastTick) : "—"} · last weather poll ${fleet?.lastWeather ? ago(now - fleet.lastWeather) : "—"}`}>
@@ -278,8 +308,10 @@ export default function Ops() {
         <button className={mapStyle === "dark" ? "on" : ""} onClick={() => saveMapStyle("dark")} title="Dark gray basemap">DARK</button>
         <button className={mapStyle === "hybrid" ? "on" : ""} onClick={() => saveMapStyle("hybrid")} title="Satellite imagery with labels">SAT</button>
         <span className="sep-v" />
-        <button className={radar ? "on" : ""} onClick={() => saveRadar(!radar)} title="RainViewer radar (latest)">RADAR</button>
-        <button className={clouds ? "on" : ""} onClick={() => saveClouds(!clouds)} title="Infrared satellite clouds">CLOUDS</button>
+        {!globe && <button className={radar ? "on" : ""} onClick={() => saveRadar(!radar)} title="RainViewer radar (latest)">RADAR</button>}
+        {!globe && <button className={clouds ? "on" : ""} onClick={() => saveClouds(!clouds)} title="Infrared satellite clouds">CLOUDS</button>}
+        <span className="sep-v" />
+        <button className={globe ? "on" : ""} onClick={() => saveGlobe(!globe)} title="3D globe (Esri imagery and elevation)">3D</button>
       </div>
 
       {!panelOpen && (
