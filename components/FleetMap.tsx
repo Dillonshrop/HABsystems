@@ -8,7 +8,7 @@ import { fmtAltShort, healthColor, healthText, unwrap, type Units } from "@/lib/
 import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/lib/ui/precip";
 import { activeAt, areaColor, type Indexed } from "@/lib/ui/airspace";
 import { trackAt } from "@/lib/ui/live";
-import { multiColor } from "./MultiPlanner";
+import { multiAt, multiColor } from "./MultiPlanner";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
@@ -361,24 +361,33 @@ export default function FleetMap(props: Props) {
   }, [fleet, selected, detail, props.showAllTracks, props.showLanded, props.multi?.ids]);
 
   // Multiselect: each picked balloon's forecast (dashed, in its colour) and where it is at the shared time.
+  // Replaying history (a time before now): its flown track up to that time instead, solid.
   useEffect(() => {
     const g = multiLayer.current;
     if (!g) return;
     g.clearLayers();
     const mu = props.multi;
     if (!mu) return;
+    const now = Date.now();
+    const past = mu.t != null && mu.t < now;
     mu.ids.forEach((id, i) => {
       const d = mu.details[id];
-      if (!d || d.state.status === "landed") return;
+      if (!d) return;
       const c = multiColor(i);
-      const path = d.prediction?.path ?? [];
-      const ll = unwrap(path.map((q) => [q[1], q[2]] as [number, number]));
-      if (ll.length > 1) L.polyline(ll, { color: c, weight: 2, opacity: 0.8, dashArray: "6 5", interactive: false }).addTo(g);
+      // Unwrapped [t, lat, lon] for the part being shown (flown so far, or the forecast).
+      const pts: [number, number, number][] = past
+        ? d.track.filter((x) => x[0] <= mu.t!).map((x) => [x[0], x[1], x[2]])
+        : d.state.status === "landed"
+          ? []
+          : (d.prediction?.path ?? []).map((x) => [x[0], x[1], x[2]]);
+      const ll = unwrap(pts.map((x) => [x[1], x[2]] as [number, number]));
+      if (ll.length > 1) L.polyline(ll, past ? { color: c, weight: 2.5, opacity: 0.95, interactive: false } : { color: c, weight: 2, opacity: 0.8, dashArray: "6 5", interactive: false }).addTo(g);
       if (mu.t == null) return;
-      const q = pathAt(path, mu.t);
+      const q = multiAt(d, mu.t, now);
       if (!q) return;
-      const k = path.findIndex((x) => x[0] >= mu.t!);
-      const lon = k >= 0 && ll[k] ? ll[k][1] + (((q[2] - path[k][2] + 540) % 360) - 180) : q[2];
+      let k = pts.findIndex((x) => x[0] >= mu.t!);
+      if (k < 0) k = pts.length - 1;
+      const lon = k >= 0 && ll[k] ? ll[k][1] + (((q[2] - pts[k][2] + 540) % 360) - 180) : q[2];
       L.circleMarker([q[1], lon], { radius: 7, color: "#e8eef3", weight: 2, fillColor: c, fillOpacity: 0.9, interactive: false }).addTo(g);
       L.marker([q[1], lon], {
         icon: L.divIcon({ className: "", html: `<span class="lbl" style="color:${c}">${id} · ${fmtAltShort(q[3], units)}</span>`, iconAnchor: [-10, 8] }),

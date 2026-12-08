@@ -5,7 +5,7 @@ import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
 import { fmtAltShort, healthColor, type Units } from "@/lib/ui/format";
 import { trackAt } from "@/lib/ui/live";
-import { multiColor } from "./MultiPlanner";
+import { multiAt, multiColor } from "./MultiPlanner";
 
 /**
  * 3D mode: the fleet on a CesiumJS globe with Esri ArcGIS imagery and ArcGIS world elevation. Cesium is
@@ -280,22 +280,29 @@ export default function Globe3D(p: Props) {
     if (!C || !g) return;
     g.removeAll();
     const mu = p.multi;
+    const now = Date.now();
+    const past = mu?.t != null && mu.t < now;
     if (mu)
       mu.ids.forEach((id, i) => {
         const d = mu.details[id];
-        if (!d || d.state.status === "landed") return;
+        if (!d) return;
         const c = multiColor(i);
-        const path = d.prediction?.path ?? [];
-        if (path.length > 1)
+        // Forecast (dashed), or when replaying history the flown track up to the replayed time (solid).
+        const pts: [number, number, number][] = past
+          ? d.track.filter((x) => x[0] <= mu.t!).map((x) => [x[1], x[2], x[3]])
+          : d.state.status === "landed"
+            ? []
+            : (d.prediction?.path ?? []).map((q) => [q[1], q[2], q[3]]);
+        if (pts.length > 1)
           g.add({
             polyline: {
-              positions: line(path.map((q) => [q[1], q[2], q[3]])),
-              width: 2,
-              material: new C.PolylineDashMaterialProperty({ color: color(c, 0.85), dashLength: 14 }),
+              positions: line(pts),
+              width: past ? 2.5 : 2,
+              material: past ? color(c, 0.95) : new C.PolylineDashMaterialProperty({ color: color(c, 0.85), dashLength: 14 }),
               arcType: C.ArcType.NONE,
             },
           });
-        const q = mu.t != null ? pathAt(path, mu.t) : null;
+        const q = mu.t != null ? multiAt(d, mu.t, now) : null;
         if (q)
           g.add({
             position: pos(q[1], q[2], q[3]),

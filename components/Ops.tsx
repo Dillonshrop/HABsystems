@@ -254,6 +254,7 @@ export default function Ops() {
     }
   };
   const multi = multiMode ? { ids: multiSel, details: multiDetails, t: multiT } : null;
+  const mapScrubT = plannerOpen ? scrubT : multiMode ? multiT : null;
   const pick = (id: string) => {
     if (multiMode) return toggleMulti(id);
     setLaunching(false);
@@ -320,7 +321,7 @@ export default function Ops() {
           mapStyle={mapStyle}
           units={units}
           showLanded={showLanded}
-          scrubT={plannerOpen ? scrubT : null}
+          scrubT={mapScrubT}
           previewPath={plannerOpen ? previewPath : null}
           replayT={replayT}
           sites={sites}
@@ -349,10 +350,10 @@ export default function Ops() {
         bottomInset={multiMode ? (phone ? phone * 0.35 : 170) : phone ? (plannerOpen && mapDetail ? phone * 0.62 : panelOpen ? phone * 0.5 : 0) : plannerOpen && mapDetail ? 370 : 0}
         leftInset={phone ? 0 : panelOpen ? 340 : 0}
         suggestKind={suggestKind}
-        scrubT={plannerOpen ? scrubT : null}
+        scrubT={mapScrubT}
         units={units}
-        modelPrecip={plannerOpen && modelPrecip}
-        modelCloud={plannerOpen && modelCloud}
+        modelPrecip={(plannerOpen || multiMode) && modelPrecip}
+        modelCloud={(plannerOpen || multiMode) && modelCloud}
         onPrecipInfo={setPrecipInfo}
         sites={sites}
         showAllTracks={showAllTracks}
@@ -494,6 +495,12 @@ export default function Ops() {
             setMultiT(null);
           }}
           onClose={() => setMulti(false)}
+          modelPrecip={modelPrecip}
+          setModelPrecip={setModelPrecip}
+          modelCloud={modelCloud}
+          setModelCloud={setModelCloud}
+          precipInfo={precipInfo}
+          globe={globe}
         />
       )}
 
