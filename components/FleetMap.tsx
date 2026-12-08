@@ -12,7 +12,6 @@ const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
 const YELLOW = "#e9d23b";
 const EOX = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/GoogleMapsCompatible";
-const CARTO_LABELS = "https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png";
 const GEO_IR = ["GOES-East_ABI_Band13_Clean_Infrared", "GOES-West_ABI_Band13_Clean_Infrared", "Himawari_AHI_Band13_Clean_Infrared"];
 
 /** Altitude → color for spaghetti trajectories (low = blue, high = magenta). */
@@ -110,8 +109,8 @@ export default function FleetMap(props: Props) {
     if (el.current) el.current.style.cursor = launchMode ? "crosshair" : "";
   }, [launchMode]);
 
-  // Basemap: Esri dark gray canvas (navy-tinted), or EOX Sentinel-2 cloudless imagery with CARTO's
-  // minimal light labels (cleaner than a full reference overlay).
+  // Basemap: Esri dark gray canvas (navy-tinted), or EOX Sentinel-2 cloudless imagery with Esri's
+  // minimal light labels (cleaner than a full boundaries-and-places overlay).
   useEffect(() => {
     const g = baseLayer.current;
     if (!g) return;
@@ -131,7 +130,8 @@ export default function FleetMap(props: Props) {
         maxZoom: 18,
         attribution: 'Sentinel-2 cloudless 2024 by <a href="https://s2maps.eu">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2024)',
       }).addTo(g);
-      L.tileLayer(CARTO_LABELS, { pane: "labels", maxZoom: 18, subdomains: "abcd", attribution: "© OpenStreetMap contributors © CARTO" }).addTo(g);
+      // Light, sparse labels (no boundary clutter) from Esri's dark gray canvas reference layer.
+      L.tileLayer(`${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, { pane: "labels", maxZoom: 16, attribution: "Labels © Esri" }).addTo(g);
     }
   }, [mapStyle]);
 
