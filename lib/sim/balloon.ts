@@ -130,6 +130,7 @@ export interface BalloonState {
   floor?: number; // m, current safe altitude floor
   lastBallastAt?: number; // ms
   lastVentAt?: number; // ms
+  apVz?: number; // vertical speed at the autopilot's previous decision (to see an action still taking effect)
   burstAt?: number; // ms, latex balloon burst
   burstAlt?: number; // m
 }
@@ -352,6 +353,19 @@ function loadEnvelope(s: BalloonState, p: BalloonParams, env: Env, wx: StepWx | 
   s.water = Math.min(6, water < 1e-5 ? 0 : water);
 }
 
+/**
+ * The plan as the autopilot flies it: a ±10 min moving average of the schedule, so corners (level-offs,
+ * the start of a climb or descent) are rounded and the wanted vertical rate changes gradually instead of
+ * in steps that provoke a burst of valve and ballast.
+ */
+export function smoothPlanAlt(plan: FlightPlan, t: number, halfWindowS = 600) {
+  if (plan.points.length < 2) return planAlt(plan, t);
+  let sum = 0;
+  const n = 8;
+  for (let i = 0; i <= n; i++) sum += planAlt(plan, t + ((i / n) * 2 - 1) * halfWindowS * 1000);
+  return sum / (n + 1);
+}
+
 export function planAlt(plan: FlightPlan, t: number) {
   const pts = plan.points;
   if (!pts.length) return NaN;
@@ -402,44 +416,68 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
   const plan = s.plan;
   if (!plan || !plan.points.length) return;
   if (s.ventRemaining > 0 || s.ballastQueue > 0) return;
+  // Vertical speed averaged over ~2 min: the instantaneous rate jitters as the balloon crosses thin warm and
+  // cool layers, and reacting to that jitter is what started the vent → ballast → vent seesaw.
+  const vzAvg = s.apVz === undefined ? s.vz : s.apVz + 0.25 * (s.vz - s.apVz);
+  s.apVz = vzAvg;
+  // No ping-pong: after venting, don't drop ballast for a while (and the reverse), unless the floor needs it.
+  let lockout = plan.aggressive ? 180 : 900;
+  const mayBallast = () => since(s.lastVentAt) >= lockout;
+  const mayVent = () => since(s.lastBallastAt) >= lockout;
 
   const g = GAS[p.gas];
   const full = (s.gasMass * g.R * s.gasT) / Pamb >= p.vMax * 0.995;
   // A suggested plan is flown autonomously: it is lifted clear of the safe floor (forecast weather and
   // terrain) wherever the schedule would take it lower.
   const clear = (z: number) => (plan.source === "suggested" ? Math.max(z, floor + 300) : z);
-  const target = clear(planAlt(plan, now));
-  const ahead = clear(planAlt(plan, now + 300_000));
+  const target = clear(smoothPlanAlt(plan, now));
+  const ahead = clear(smoothPlanAlt(plan, now + 300_000));
   const slope = (ahead - target) / 300;
   const err = s.alt - target;
   const aggr = plan.aggressive;
 
   if (manual) {
     // Operator plan: track the schedule with both valve and ballast, whatever the leg. The error is
-    // projected a few minutes ahead (the balloon responds slowly as its gas temperature settles), so a
-    // fast climb is braked before it overshoots the level-off and a fast fall is caught before the bottom.
+    // projected a few minutes ahead on the averaged rate (the balloon responds slowly as its gas temperature
+    // settles), so a fast climb is braked before it overshoots the level-off and a fall is caught early.
     const band = aggr ? Math.min(plan.band, 250) : Math.min(plan.band, 600);
-    const projected = err + (s.vz - slope) * 180;
-    const desired = Math.max(-3, Math.min(3, slope - Math.max(-1.5, Math.min(1.5, err / 1200))));
-    const dv = desired - s.vz;
-    const cool = aggr ? 45 : 90;
+    const projected = err + (vzAvg - slope) * 360;
     // Ahead of a leg (above a climb, or below a descent) and short of where the leg ends: never spend gas
     // or ballast to go back to the line. Keep going the leg's way, at most easing to the leg's rate so the
     // schedule catches up.
     const legEnd = plan.points.find((q) => q[0] > now)?.[1];
-    if (legEnd !== undefined && slope > 0.1 && err > 0 && s.alt < legEnd - band / 2) {
-      if (s.vz > slope + 0.5 && since(s.lastVentAt) >= cool) vent(Math.max(2, Math.min(aggr ? 40 : 25, 6 * (s.vz - slope))));
+    // Unsmoothed schedule for the coarse decisions (brake on time at a level-off); smoothed for fine tracking.
+    const legRate = (planAlt(plan, now + 300_000) - planAlt(plan, now)) / 300;
+    const rawErr = s.alt - planAlt(plan, now);
+    const rawProjected = rawErr + (s.vz - legRate) * 180;
+    const cool = aggr ? 45 : 90;
+    if (legEnd !== undefined && legRate > 0.1 && rawErr > 0 && s.alt < legEnd - band / 2) {
+      if (s.vz > legRate + 0.5 && mayVent() && since(s.lastVentAt) >= cool) vent(Math.max(2, Math.min(aggr ? 40 : 25, 6 * (s.vz - legRate))));
       return;
     }
-    if (legEnd !== undefined && slope < -0.1 && err < 0 && s.alt > legEnd + band / 2) {
-      if (s.vz < slope - 0.5 && since(s.lastBallastAt) >= cool) ballast(Math.max(0.004, Math.min(aggr ? 0.1 : 0.06, 0.025 * (slope - s.vz))));
+    if (legEnd !== undefined && legRate < -0.1 && rawErr < 0 && s.alt > legEnd + band / 2) {
+      if (s.vz < legRate - 0.5 && mayBallast() && since(s.lastBallastAt) >= cool) ballast(Math.max(0.004, Math.min(aggr ? 0.1 : 0.06, 0.025 * (legRate - s.vz))));
       return;
     }
-    if (Math.abs(projected) < band && Math.abs(dv) < 0.35) return;
-    if (dv > 0.25 && projected < -band / 2 && since(s.lastBallastAt) >= cool) {
-      ballast(Math.max(0.004, Math.min(aggr ? 0.1 : 0.06, 0.03 * dv)));
-    } else if (dv < -0.25 && projected > band / 2 && since(s.lastVentAt) >= cool) {
-      vent(Math.max(2, Math.min(aggr ? 40 : 25, 8 * -dv)));
+    const far = Math.abs(rawProjected) > 2 * band || Math.abs(s.vz - legRate) > 1.5;
+    if (far) {
+      // Well off the line (launch level-off, a missed corner): rate control with full-size pulses.
+      lockout = Math.min(lockout, 300);
+      const desired = Math.max(-3, Math.min(3, legRate - Math.max(-1.5, Math.min(1.5, rawErr / 1200))));
+      const dv = desired - s.vz;
+      if (dv > 0.25 && rawProjected < 0 && mayBallast() && since(s.lastBallastAt) >= cool) ballast(Math.max(0.004, Math.min(aggr ? 0.1 : 0.06, 0.03 * dv)));
+      else if (dv < -0.25 && rawProjected > 0 && mayVent() && since(s.lastVentAt) >= cool) vent(Math.max(2, Math.min(aggr ? 40 : 25, 8 * -dv)));
+      return;
+    }
+    // Near the line: inside the band do nothing; outside it, one small pulse sized to the projected
+    // miss, only if the balloon isn't already heading back, and then give it time to act.
+    if (Math.abs(projected) < band) return;
+    const nearCool = aggr ? 60 : 150;
+    const over = (Math.abs(projected) - band) / band; // 0…2
+    if (projected < 0 && vzAvg - slope < 0.25 && mayBallast() && since(s.lastBallastAt) >= nearCool) {
+      ballast(Math.min(aggr ? 0.05 : 0.02, 0.005 + 0.007 * over));
+    } else if (projected > 0 && vzAvg - slope > -0.25 && mayVent() && since(s.lastVentAt) >= nearCool) {
+      vent(Math.min(aggr ? 20 : 8, 2 + 3 * over));
     }
     return;
   }
@@ -458,10 +496,10 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
     const descending = slope < -0.1;
     const wantBallast = dv > tol && (!descending || err < -400) && !(full && !aggr);
     const wantVent = dv < -tol && (!climbing || aggr) && s.alt - floor > 800;
-    if (wantBallast && since(s.lastBallastAt) >= cool) {
-      ballast(Math.max(0.004, Math.min(aggr ? 0.06 : 0.03, 0.05 * dv)));
-    } else if (wantVent && since(s.lastVentAt) >= cool) {
-      vent(Math.max(2, Math.min(aggr ? 30 : 15, 15 * -dv)));
+    if (wantBallast && mayBallast() && since(s.lastBallastAt) >= cool) {
+      ballast(Math.max(0.004, Math.min(aggr ? 0.06 : 0.02, 0.03 * dv)));
+    } else if (wantVent && mayVent() && since(s.lastVentAt) >= cool) {
+      vent(Math.max(2, Math.min(aggr ? 30 : 10, 8 * -dv)));
     }
     return;
   }

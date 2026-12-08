@@ -67,6 +67,43 @@ function pathAt(path: PathPoint[], t: number): PathPoint | null {
   return path[path.length - 1];
 }
 
+/** Copy of a vector layer moved by `off` degrees of longitude, with the same style, handlers and tooltip. */
+function shiftedCopy(l: L.Layer, off: number): L.Layer | null {
+  const sh = (ll: L.LatLng) => L.latLng(ll.lat, ll.lng + off);
+  const deep = (x: unknown): unknown => (Array.isArray(x) ? x.map(deep) : sh(x as L.LatLng));
+  let c: L.Layer;
+  if (l instanceof L.Polygon) c = L.polygon(deep(l.getLatLngs()) as L.LatLng[][], l.options);
+  else if (l instanceof L.Polyline) c = L.polyline(deep(l.getLatLngs()) as L.LatLng[], l.options);
+  else if (l instanceof L.CircleMarker) c = L.circleMarker(sh(l.getLatLng()), l.options);
+  else if (l instanceof L.Marker) c = L.marker(sh(l.getLatLng()), l.options);
+  else return null;
+  // The operator's own handlers (click etc.); Leaflet's internal tooltip handlers are re-made by bindTooltip.
+  const events = (l as unknown as { _events?: Record<string, { fn: L.LeafletEventHandlerFn; ctx?: unknown }[]> })._events ?? {};
+  for (const [type, list] of Object.entries(events)) for (const e of list) if (e.ctx !== l) c.on(type, e.fn, e.ctx);
+  const tip = l.getTooltip();
+  if (tip) c.bindTooltip(tip.getContent() as string, tip.options);
+  return c;
+}
+
+/**
+ * A layer group drawn on the neighbouring world copies too (±360°), so balloons and tracks near the date
+ * line show on both sides of it and a track crossing 180° continues seamlessly into the next copy.
+ */
+class WorldGroup extends L.LayerGroup {
+  addLayer(layer: L.Layer): this {
+    super.addLayer(layer);
+    if (!(layer as { _worldCopy?: boolean })._worldCopy) {
+      for (const off of [-360, 360]) {
+        const c = shiftedCopy(layer, off);
+        if (!c) continue;
+        (c as { _worldCopy?: boolean })._worldCopy = true;
+        super.addLayer(c);
+      }
+    }
+    return this;
+  }
+}
+
 export default function FleetMap(props: Props) {
   const { fleet, selected, detail, onSelect, onDeselect, launchMode, launchPoint, onPickLaunch, showSpaghetti, selectedSuggestion, mapStyle, radar, clouds, units } = props;
   const el = useRef<HTMLDivElement>(null);
@@ -100,12 +137,12 @@ export default function FleetMap(props: Props) {
     m.getPane("labels")!.style.pointerEvents = "none";
     baseLayer.current = L.layerGroup().addTo(m);
     airLayer.current = L.layerGroup().addTo(m);
-    siteLayer.current = L.layerGroup().addTo(m);
-    fleetLayer.current = L.layerGroup().addTo(m);
-    selLayer.current = L.layerGroup().addTo(m);
-    launchLayer.current = L.layerGroup().addTo(m);
-    scrubLayer.current = L.layerGroup().addTo(m);
-    draftLayer.current = L.layerGroup().addTo(m);
+    siteLayer.current = new WorldGroup().addTo(m);
+    fleetLayer.current = new WorldGroup().addTo(m);
+    selLayer.current = new WorldGroup().addTo(m);
+    launchLayer.current = new WorldGroup().addTo(m);
+    scrubLayer.current = new WorldGroup().addTo(m);
+    draftLayer.current = new WorldGroup().addTo(m);
     // Balloon markers don't bubble clicks, so a map click means empty space: pick a launch point, or deselect.
     m.on("click", (e) => {
       if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
