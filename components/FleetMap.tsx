@@ -541,11 +541,18 @@ export default function FleetMap(props: Props) {
       }
       if (!ref.current) ref.current = new MercImageLayer({ pane: "wx", opacity, zIndex: z, tileSize: 256, updateWhenZooming: false }).addTo(m);
       const list = framesAt(frames, t, layer);
+      const name = layer === "precip" ? "precip" : "cloud";
+      const vt = (ms: number) => `${new Date(ms).toISOString().slice(5, 13).replace("T", " ")}Z`;
       if (!list.length) setFrameInfo((s) => ({ ...s, [layer]: `no model ${layer} for this time` }));
-      ref.current.setFrames(list, (ok) => {
+      // Say straight away which frame is coming, rather than leaving the previous valid time up.
+      else if (!MercImageLayer.ready(list)) setFrameInfo((s) => ({ ...s, [layer]: `${name}: loading valid ${vt(list[list.length - 1].validAt)}…` }));
+      ref.current.setFrames(list, (ok, current) => {
         const models = [...new Set(ok.map((x) => (x.model === "HRRR" ? "HRRR 3 km" : "ECMWF 0.25°")))].join(" + ");
         const v = ok[ok.length - 1]?.validAt; // HRRR (hourly) when present, else ECMWF
-        setFrameInfo((s) => ({ ...s, [layer]: ok.length ? `${layer === "precip" ? "precip" : "cloud"}: ${models} · valid ${new Date(v).toISOString().slice(5, 13).replace("T", " ")}Z` : "" }));
+        if (!current) return;
+        setFrameInfo((s) => ({ ...s, [layer]: ok.length ? `${name}: ${models} · valid ${vt(v)}` : `no model ${layer} for this time` }));
+        // Once settled, warm the next few hours (and the one before) so stepping and playback hit cached frames.
+        for (const k of [1, 2, 3, -1, 6]) MercImageLayer.prefetch(framesAt(frames, t + k * 3600_000, layer));
       });
     };
     apply(cloudModel, props.modelCloud, "cloud", 0.3, 1);

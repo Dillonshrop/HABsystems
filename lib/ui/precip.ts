@@ -44,6 +44,32 @@ export function framesAt(f: ModelFrames, t: number, layer: ModelLayer): FrameIma
   return out;
 }
 
+// Decoded frame images by URL (the route caches them for a day, so revisits are instant).
+const imgCache = new Map<string, HTMLImageElement>();
+const imgWait = new Map<string, Promise<HTMLImageElement | null>>();
+function loadImg(url: string): Promise<HTMLImageElement | null> {
+  const hit = imgCache.get(url);
+  if (hit?.complete) return Promise.resolve(hit.naturalWidth > 1 ? hit : null);
+  const pending = imgWait.get(url);
+  if (pending) return pending;
+  const p = new Promise<HTMLImageElement | null>((res) => {
+    const img = new Image();
+    img.onload = () => {
+      imgWait.delete(url);
+      imgCache.set(url, img);
+      if (imgCache.size > 120) imgCache.delete(imgCache.keys().next().value!);
+      res(img.naturalWidth > 1 ? img : null);
+    };
+    img.onerror = () => {
+      imgWait.delete(url);
+      res(null);
+    };
+    img.src = url;
+  });
+  imgWait.set(url, p);
+  return p;
+}
+
 const mx = (lon: number) => (lon + 180) / 360;
 const my = (lat: number) => (1 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / Math.PI) / 2;
 
@@ -53,29 +79,41 @@ const my = (lat: number) => (1 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI)
  */
 export class MercImageLayer extends L.GridLayer {
   private imgs: { img: HTMLImageElement; b: FrameImage["bounds"] }[] = [];
-  private loading = "";
+  private key = "";
+  private seq = 0; // request counter
+  private shown = 0; // request currently drawn
 
-  /** Swap to a new set of frames once all have loaded (keeps the old frame up meanwhile). */
-  setFrames(list: FrameImage[], onDone?: (ok: FrameImage[]) => void) {
+  /** Whether every image of this set is already loaded (so it will show at once). */
+  static ready(list: FrameImage[]) {
+    return list.every((x) => imgCache.get(x.url)?.complete);
+  }
+
+  /** Warm the cache for frames the scrubber is likely to reach next. */
+  static prefetch(list: FrameImage[]) {
+    for (const x of list) loadImg(x.url);
+  }
+
+  /**
+   * Swap to a new set of frames once all have loaded (keeps the old frame up meanwhile). While the
+   * scrubber is dragged, sets that finish out of order still show if they are newer than what's drawn,
+   * so the overlay follows a drag instead of freezing until the slider stops. `current` is true when
+   * the drawn set is the latest one asked for.
+   */
+  setFrames(list: FrameImage[], onDone?: (ok: FrameImage[], current: boolean) => void) {
     const key = list.map((x) => x.url).join("|");
-    if (key === this.loading) return;
-    this.loading = key;
-    Promise.all(
-      list.map(
-        (x) =>
-          new Promise<{ img: HTMLImageElement; b: FrameImage["bounds"]; f: FrameImage } | null>((res) => {
-            const img = new Image();
-            img.onload = () => res(img.naturalWidth > 1 ? { img, b: x.bounds, f: x } : null);
-            img.onerror = () => res(null);
-            img.src = x.url;
-          }),
-      ),
-    ).then((r) => {
-      if (this.loading !== key) return;
+    if (key === this.key) return;
+    this.key = key;
+    const my = ++this.seq;
+    Promise.all(list.map((x) => loadImg(x.url).then((img) => (img ? { img, b: x.bounds, f: x } : null)))).then((r) => {
+      if (my < this.shown) return; // a newer set is already up
+      this.shown = my;
       const ok = r.filter((x): x is NonNullable<typeof x> => !!x);
       this.imgs = ok.map(({ img, b }) => ({ img, b }));
       this.redraw();
-      onDone?.(ok.map((x) => x.f));
+      onDone?.(
+        ok.map((x) => x.f),
+        my === this.seq,
+      );
     });
   }
 
