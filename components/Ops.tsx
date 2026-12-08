@@ -38,6 +38,7 @@ export default function Ops() {
   const [selectedSuggestion, setSelectedSuggestion] = useState<string | null>(null);
   const [suggestKind, setSuggestKind] = useState<"dips" | "fixed">("dips");
   const [scrubT, setScrubT] = useState<number | null>(null);
+  const [replayT, setReplayT] = useState<number | null>(null);
   const [modelPrecip, setModelPrecip] = useState(false);
   const [modelCloud, setModelCloud] = useState(false);
   const [tokenStatus, setTokenStatus] = useState<"none" | "checking" | "ok" | "bad">("none");
@@ -187,6 +188,7 @@ export default function Ops() {
     setDetail(null);
     setSelectedSuggestion(null);
     setScrubT(null);
+    setReplayT(null);
     if (selected) loadDetail(selected);
     else setPlannerOpen(false);
   }, [selected, loadDetail]);
@@ -257,6 +259,7 @@ export default function Ops() {
         showLanded={showLanded}
         airspace={plannerOpen && showAirspace ? airspace : null}
         previewPath={plannerOpen ? previewPath : null}
+        replayT={detail?.state.status === "landed" ? replayT : null}
       />
 
       <div className="topbar">
@@ -332,6 +335,8 @@ export default function Ops() {
                 showSpaghetti={showSpaghetti}
                 setShowSpaghetti={saveSpaghetti}
                 canCommand={canCommand}
+                replayT={replayT}
+                setReplayT={setReplayT}
               />
             )
           )}

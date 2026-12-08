@@ -57,3 +57,25 @@ export function liveFleet(fleet: FleetResponse | null, now: number): FleetRespon
     }),
   };
 }
+
+/** Position on a flown track at time t (linear between points; longitude interpolated across 180°). */
+export function trackAt(track: [number, number, number, number, number][], t: number): [number, number, number, number, number] | null {
+  if (!track.length) return null;
+  if (t <= track[0][0]) return track[0];
+  if (t >= track[track.length - 1][0]) return track[track.length - 1];
+  let lo = 0;
+  let hi = track.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (track[mid][0] <= t) lo = mid;
+    else hi = mid;
+  }
+  const a = track[lo];
+  const b = track[hi];
+  const f = (t - a[0]) / Math.max(1, b[0] - a[0]);
+  let dl = b[2] - a[2];
+  if (dl > 180) dl -= 360;
+  if (dl < -180) dl += 360;
+  const lon = ((((a[2] + f * dl + 180) % 360) + 360) % 360) - 180;
+  return [t, a[1] + f * (b[1] - a[1]), lon, a[3] + f * (b[3] - a[3]), a[4] + f * (b[4] - a[4])];
+}

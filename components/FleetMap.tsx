@@ -7,6 +7,7 @@ import type { PathPoint } from "@/lib/store/types";
 import { fmtAltShort, unwrap, type Units } from "@/lib/ui/format";
 import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/lib/ui/precip";
 import { activeAt, areaColor, type Indexed } from "@/lib/ui/airspace";
+import { trackAt } from "@/lib/ui/live";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
@@ -48,6 +49,7 @@ interface Props {
   showLanded: boolean; // landed balloons on the map (their tracks only when selected)
   airspace: Indexed[] | null; // shown when the planner's AIRSPACE toggle is on
   previewPath: PathPoint[] | null; // planner live preview of a draft plan
+  replayT: number | null; // landed flight being replayed: marker at this time, track flown so far highlighted
 }
 
 /** Position on a forecast path at time t (linear between points), or null outside it. */
@@ -118,6 +120,7 @@ export default function FleetMap(props: Props) {
   const siteLayer = useRef<L.LayerGroup | null>(null);
   const airLayer = useRef<L.LayerGroup | null>(null);
   const draftLayer = useRef<L.LayerGroup | null>(null);
+  const replayLayer = useRef<L.LayerGroup | null>(null);
   const precipModel = useRef<MercImageLayer | null>(null);
   const cloudModel = useRef<MercImageLayer | null>(null);
   const [frames, setFrames] = useState<ModelFrames | null>(null);
@@ -125,6 +128,7 @@ export default function FleetMap(props: Props) {
   const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion });
   cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion };
   const centered = useRef<string | null>(null);
+  const replaying = props.replayT != null;
 
   useEffect(() => {
     if (!el.current || map.current) return;
@@ -143,6 +147,7 @@ export default function FleetMap(props: Props) {
     launchLayer.current = new WorldGroup().addTo(m);
     scrubLayer.current = new WorldGroup().addTo(m);
     draftLayer.current = new WorldGroup().addTo(m);
+    replayLayer.current = new WorldGroup().addTo(m);
     // Balloon markers don't bubble clicks, so a map click means empty space: pick a launch point, or deselect.
     m.on("click", (e) => {
       if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
@@ -345,7 +350,7 @@ export default function FleetMap(props: Props) {
     const tr = unwrap(detail.track.map((p) => [p[1], p[2]] as [number, number]));
     const endLon = tr.at(-1)?.[1] ?? detail.state.lon;
     const shiftFor = (pts: [number, number][]) => (pts.length ? endLon - pts[0][1] : 0);
-    L.polyline(tr, { color: YELLOW, weight: 2.5, interactive: false }).addTo(g);
+    L.polyline(tr, { color: YELLOW, weight: 2.5, opacity: replaying ? 0.3 : 1, interactive: false }).addTo(g);
     // Suggested flights (cruise + sounding dips on GFS): click one to pick it for the planner.
     const kindOf = (k?: string) => k ?? "dips";
     for (const sg of showSpaghetti ? (detail.prediction?.suggestions ?? []).filter((x) => kindOf(x.kind) === props.suggestKind) : []) {
@@ -414,7 +419,28 @@ export default function FleetMap(props: Props) {
       const pt = m.project([detail.state.lat, endLon]).subtract([props.leftInset / 2, -props.bottomInset / 2]);
       m.panTo(m.unproject(pt));
     }
-  }, [detail, selected, showSpaghetti, selectedSuggestion, props.suggestKind]);
+  }, [detail, selected, showSpaghetti, selectedSuggestion, props.suggestKind, replaying]);
+
+  // Flight replay: the track flown up to replayT, bright, with the balloon's marker and altitude there.
+  useEffect(() => {
+    const g = replayLayer.current;
+    if (!g) return;
+    g.clearLayers();
+    const t = props.replayT;
+    if (t == null || !detail || detail.id !== selected || detail.track.length < 2) return;
+    const q = trackAt(detail.track, t);
+    if (!q) return;
+    const flown = detail.track.filter((p) => p[0] <= t);
+    const ll = unwrap([...flown.map((p) => [p[1], p[2]] as [number, number]), [q[1], q[2]]]);
+    L.polyline(ll, { color: YELLOW, weight: 3, interactive: false }).addTo(g);
+    const at = ll[ll.length - 1];
+    L.circleMarker(at, { radius: 7, color: "#e8eef3", weight: 2, fillColor: YELLOW, fillOpacity: 0.9, interactive: false }).addTo(g);
+    const mins = Math.round((t - detail.launchedAt) / 60000);
+    L.marker(at, {
+      icon: L.divIcon({ className: "", html: `<span class="lbl sel">T+${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, "0")} · ${fmtAltShort(q[3], units)}</span>`, iconAnchor: [-10, 8] }),
+      interactive: false,
+    }).addTo(g);
+  }, [props.replayT, detail, selected, units]);
 
   useEffect(() => {
     if (!selected) centered.current = null;

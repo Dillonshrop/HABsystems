@@ -131,3 +131,7 @@ button.tile:hover { border-color: #4a6178; background: #13202f; }
 .mc-tech-toggle { display: flex; justify-content: space-between; width: 100%; margin-top: 8px; background: none; border: none; border-top: 1px solid var(--line2); color: var(--dim); padding: 8px 0 4px; cursor: pointer; letter-spacing: 0.1em; text-transform: uppercase; font-size: 10px; }
 .mc-tech-toggle:hover { color: var(--hi); }
 .mc-tech { padding-top: 4px; }
+
+/* Flight replay */
+.replay { border: 1px solid var(--line2); padding: 7px 8px; margin: 0 0 10px; display: flex; flex-direction: column; gap: 6px; }
+.replay-bar { width: 100%; accent-color: var(--yellow); margin: 2px 0; }

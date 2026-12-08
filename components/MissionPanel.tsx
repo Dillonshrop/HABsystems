@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { trackAt } from "@/lib/ui/live";
 import { createPortal } from "react-dom";
 import type { BalloonDetail } from "@/lib/ui/types";
 import { labelOf } from "@/lib/wind/models";
@@ -39,6 +40,8 @@ interface Props {
   showSpaghetti: boolean;
   setShowSpaghetti: (v: boolean) => void;
   canCommand: boolean; // a verified command code is saved on this device
+  replayT: number | null; // landed flights: time being replayed (null = not replaying)
+  setReplayT: Dispatch<SetStateAction<number | null>>;
 }
 
 export default function MissionPanel(props: Props) {
@@ -59,7 +62,7 @@ export default function MissionPanel(props: Props) {
           </button>
         ))}
       </div>
-      {shown === "mission" && <Mission d={d} units={units} now={now} />}
+      {shown === "mission" && <Mission d={d} units={units} now={now} replayT={props.replayT} setReplayT={props.setReplayT} />}
       {shown === "soundings" && <Soundings d={d} units={units} />}
       {shown === "command" && (
         <CommandDesk
@@ -147,7 +150,72 @@ const MODE_LABEL: Record<string, string> = {
   landed: "Recovered",
 };
 
-function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: number }) {
+/** Replay a landed flight along its track: play/pause, speed, and a scrub bar from launch to touchdown. */
+function Replay({ d, units, t, setT }: { d: BalloonDetail; units: Units; t: number | null; setT: Dispatch<SetStateAction<number | null>> }) {
+  const start = d.track[0]?.[0] ?? d.launchedAt;
+  const end = d.state.landedAt ?? d.track.at(-1)?.[0] ?? start;
+  const span = Math.max(60_000, end - start);
+  // Default speed plays the whole flight in about a minute.
+  const speeds = [60, 300, 900, 3600, 14400];
+  const [speed, setSpeed] = useState(() => speeds.reduce((a, b) => (Math.abs(span / 60_000 - b) < Math.abs(span / 60_000 - a) ? b : a)));
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    if (!playing) return;
+    let last = performance.now();
+    let raf = 0;
+    const tickFn = (n: number) => {
+      const dt = n - last;
+      last = n;
+      setT((prev) => {
+        const next = (prev ?? start) + dt * speed;
+        if (next >= end) {
+          setPlaying(false);
+          return end;
+        }
+        return next;
+      });
+      raf = requestAnimationFrame(tickFn);
+    };
+    raf = requestAnimationFrame(tickFn);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, speed, start, end, setT]);
+  const cur = t ?? end;
+  const q = trackAt(d.track, cur);
+  const play = () => {
+    if (!playing && (t == null || t >= end)) setT(start);
+    setPlaying(!playing);
+  };
+  const spd = (x: number) => (x >= 3600 ? `${x / 3600} h/s` : `${x / 60} min/s`);
+  return (
+    <div className="replay">
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <button className="btn primary" onClick={play} style={{ minWidth: 34 }} aria-label={playing ? "Pause replay" : "Play replay"}>{playing ? "❚❚" : "▶"}</button>
+        <span className="k" style={{ flex: 1 }}>Flight replay</span>
+        <select className="in" style={{ width: "auto", padding: "3px 4px" }} value={speed} onChange={(e) => setSpeed(Number(e.target.value))} title="Replay speed">
+          {speeds.map((x) => <option key={x} value={x}>{spd(x)}</option>)}
+        </select>
+        {t != null && <button className="btn" onClick={() => { setPlaying(false); setT(null); }} title="Back to the landed position">EXIT</button>}
+      </div>
+      <input
+        type="range"
+        className="replay-bar"
+        min={start}
+        max={end}
+        step={1000}
+        value={cur}
+        onChange={(e) => { setPlaying(false); setT(Number(e.target.value)); }}
+        aria-label="Replay time"
+      />
+      <div style={{ display: "flex", justifyContent: "space-between" }} className="k">
+        <span>T+{clock(cur - d.launchedAt)}</span>
+        <span>{new Date(cur).toISOString().slice(5, 16).replace("T", " ")}Z</span>
+        <span>{q ? fmtAlt(q[3], units) : "—"}</span>
+      </div>
+    </div>
+  );
+}
+
+function Mission({ d, units, now, replayT, setReplayT }: { d: BalloonDetail; units: Units; now: number; replayT: number | null; setReplayT: Dispatch<SetStateAction<number | null>> }) {
   const p = d.lastPacket;
   const s = d.state;
   const up = useUnitPrefs(units);
@@ -170,6 +238,7 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
   const mode = sonde ? "Radiosonde · no control" : MODE_LABEL[p.mode ?? "auto"] ?? p.mode;
   const diam = 2 * Math.cbrt((3 * p.volume) / (4 * Math.PI));
   const maxAlt = Math.max(p.alt, ...d.track.map((q) => q[3]));
+  const rq = landed && replayT != null ? trackAt(d.track, replayT) : null;
   const T = (k: number) => (
     <button className="tog" onClick={up.nextTemp} title="Click to switch °C / °F">{fmtT(k, up.temp)}</button>
   );
@@ -196,15 +265,16 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
           </a>
         </div>
       )}
+      {landed && d.track.length > 1 && <Replay d={d} units={units} t={replayT} setT={setReplayT} />}
       <WeatherAlerts p={p} units={units} />
 
       <div className="mc-hero">
         <div style={{ minWidth: 0 }}>
-          <div className="k">Altitude</div>
-          <div className="mc-big">{fmtAlt(p.alt, units)}</div>
-          <div className="mc-sub">{fmtRate(p.vz, units)}</div>
+          <div className="k">{rq ? "Altitude · replay" : "Altitude"}</div>
+          <div className="mc-big">{fmtAlt(rq ? rq[3] : p.alt, units)}</div>
+          <div className="mc-sub">{fmtRate(rq ? rq[4] : p.vz, units)}</div>
           <div className="k" style={{ marginTop: 10 }}>Mission clock</div>
-          <div className="mc-clock">{clock((s.landedAt ?? now) - d.launchedAt)}</div>
+          <div className="mc-clock">{clock((rq ? rq[0] : (s.landedAt ?? now)) - d.launchedAt)}</div>
           <div className="k" style={{ textTransform: "none" }}>from {d.launchSite.name}</div>
         </div>
         <LiveGlyph p={p} landed={landed} now={now} latex={sonde} burst={burst} />

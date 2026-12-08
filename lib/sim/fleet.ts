@@ -968,7 +968,9 @@ export async function balloonDetail(id: string) {
   const store = getStore();
   const rec = await store.getBalloon(id);
   if (!rec) return null;
-  const track = await store.getTrack(id, rec.state.t - 48 * 3600_000);
+  // A landed flight comes whole (up to 30 days) so it can be replayed; one in progress, its last 48 h.
+  const landed = rec.state.status === "landed";
+  const track = await store.getTrack(id, landed ? Math.max(rec.launchedAt, rec.state.t - 30 * 86400_000) - 60_000 : rec.state.t - 48 * 3600_000);
   const commands = await store.getCommands(id);
 
   // Wind column by model at the balloon's position, for the flight-control desk.
