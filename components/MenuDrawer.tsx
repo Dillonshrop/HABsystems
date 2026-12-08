@@ -35,6 +35,10 @@ interface Props {
   sites: Site[];
   reloadSites: () => Promise<void>;
   pickPoint: [number, number] | null;
+  showAllTracks: boolean;
+  setShowAllTracks: (v: boolean) => void;
+  showLanded: boolean;
+  setShowLanded: (v: boolean) => void;
 }
 
 /** Everything that isn't flight-critical lives here, out of the way of the map. */
@@ -193,12 +197,17 @@ function Data() {
   );
 }
 
-function Settings({ units, setUnits, token, setToken, tokenStatus, forgetToken }: Props) {
+function Settings({ units, setUnits, token, setToken, tokenStatus, forgetToken, showAllTracks, setShowAllTracks, showLanded, setShowLanded }: Props) {
   return (
     <div>
       <div className="k" style={{ marginBottom: 6 }}>Units</div>
       <label className="opt"><input type="radio" checked={units === "imperial"} onChange={() => setUnits("imperial")} /> Feet / knots</label>
       <label className="opt"><input type="radio" checked={units === "metric"} onChange={() => setUnits("metric")} /> Metres / m·s⁻¹</label>
+      <div className="k" style={{ margin: "4px 0 0", textTransform: "none" }}>Temperature, wind and pressure readouts also switch units when you click them.</div>
+      <div className="sep" />
+      <div className="k" style={{ marginBottom: 6 }}>Map</div>
+      <label className="opt"><input type="checkbox" checked={showAllTracks} onChange={(e) => setShowAllTracks(e.target.checked)} /> Show every balloon&apos;s track at once</label>
+      <label className="opt"><input type="checkbox" checked={showLanded} onChange={(e) => setShowLanded(e.target.checked)} /> Show landed balloons (track only when selected)</label>
       <div className="sep" />
       <div className="field">
         <span className="k">Command code (ops token)</span>

@@ -86,13 +86,63 @@ export function SoundingChart({ samples, units }: { samples: [number, number, nu
  * it stretches into the natural teardrop as it fills (height ∝ fill^0.6). Superpressure bulges it
  * slightly; ice/water tints the film.
  */
+/**
+ * Traditional radiosonde: latex balloon (diameter grows as the cube root of its volume until it bursts),
+ * the unwinder line, and an RS41-style sonde (white body, angled sensor boom, wire antenna). After burst:
+ * shreds of latex above the sonde, falling.
+ */
+export function RadiosondeGlyph({ fill, burst, caption }: { fill: number; burst: boolean; caption?: string }) {
+  const f = Math.max(0.002, Math.min(1, fill));
+  // Burst size spans most of the width; at launch it's ~1/5 of that (as it really is).
+  const D = 86 * Math.cbrt(f);
+  const cy = 8 + D / 2;
+  const neck = cy + D / 2;
+  const top = burst ? 18 : neck + 4;
+  const sondeY = 150;
+  const shreds = [
+    "M44 10 l4 6 l-2 5 l5 4",
+    "M56 8 l-3 7 l4 4 l-2 6",
+    "M50 12 l1 9",
+    "M40 16 l6 3",
+    "M60 15 l-5 4",
+  ];
+  return (
+    <svg viewBox="0 0 100 202" style={{ width: 86 }} aria-hidden="true">
+      {!burst && (
+        <>
+          <ellipse cx={50} cy={cy} rx={D / 2} ry={(D / 2) * 1.04} fill="#e9eef3" fillOpacity={0.18 + 0.2 * f} stroke="#dfe7ef" strokeWidth={0.8} />
+          <ellipse cx={50 - D * 0.18} cy={cy - D * 0.2} rx={D * 0.1} ry={D * 0.14} fill="#ffffff" opacity={0.18} />
+          <path d={`M48.5 ${neck - 0.5} L51.5 ${neck - 0.5} L50.8 ${neck + 4} L49.2 ${neck + 4} Z`} fill="#cfd8e2" />
+        </>
+      )}
+      {burst && shreds.map((d, i) => <path key={i} d={d} stroke="#dfe7ef" strokeWidth={1.2} fill="none" strokeLinecap="round" />)}
+      {/* unwinder line (~50 m) */}
+      <line x1={50} y1={top} x2={50} y2={sondeY - 18} stroke="#c9d3de" strokeWidth={0.5} />
+      {/* RS41: white body, angled sensor boom up-left, wire antenna hanging below */}
+      <g>
+        <path d={`M47.6 ${sondeY - 18} L40 ${sondeY - 34} L42 ${sondeY - 35} L49.4 ${sondeY - 18} Z`} fill="#eef2f6" stroke="#aab6c3" strokeWidth={0.3} />
+        <line x1={50} y1={sondeY - 18} x2={50} y2={sondeY - 24} stroke="#eef2f6" strokeWidth={1.4} />
+        <rect x={44} y={sondeY - 18} width={12} height={22} rx={2.5} fill="#f4f6f8" stroke="#aab6c3" strokeWidth={0.4} />
+        <rect x={46} y={sondeY - 15} width={8} height={3} rx={0.6} fill="#c7cfd8" />
+        <circle cx={50} cy={sondeY - 3} r={1.6} fill="#d5dce3" />
+        <rect x={44.5} y={sondeY + 1} width={11} height={2.4} fill="#c7cfd8" />
+        <line x1={50} y1={sondeY + 4} x2={50.6} y2={sondeY + 38} stroke="#c9d3de" strokeWidth={0.45} />
+      </g>
+      {caption && (
+        <text x={50} y={199} textAnchor="middle" fontSize={7.5} fill="#8c9aab" fontFamily="var(--mono, monospace)">{caption}</text>
+      )}
+    </svg>
+  );
+}
+
 export function BalloonGlyph({ fill, superpressure = 0, loading = 0, caption }: { fill: number; superpressure?: number; loading?: number; caption?: string }) {
   const f = Math.max(0.005, Math.min(1, fill));
   const TOP = 8;
   const H = 150; // crown to the film's bottom fitting
   const R = 38 * (1 + Math.min(0.05, Math.max(0, superpressure)) * 0.8);
-  const hb = H * Math.pow(f, 0.6);
-  const rb = R * Math.cbrt(f);
+  // Drawn a little fuller than strict geometry so the expansion with altitude reads at a glance.
+  const hb = H * Math.pow(f, 0.45);
+  const rb = R * Math.pow(f, 0.25);
   // Round bubble when part-filled (exponent ~1), natural teardrop when full (0.7).
   const a = 0.95 - 0.25 * f;
   const shape = (x: number) => Math.sin(Math.PI * Math.pow(Math.max(0, Math.min(1, x)), a));

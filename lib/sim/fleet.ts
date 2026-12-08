@@ -2,6 +2,7 @@ import { standardAtmosphere, envAt, type EnvColumn } from "./atmosphere";
 import {
   applyCommand,
   DEFAULT_PARAMS,
+  RADIOSONDE_PARAMS,
   derived,
   initialState,
   planAlt,
@@ -35,6 +36,8 @@ import { fetchElevation, fetchElevations, fetchModelRuns, fetchNodes } from "../
 import { safeFloor, wxAt, type Wx } from "../wx/hazards";
 import { dbzToRate, radarDbz } from "../wx/radar";
 
+/** Default free lift for the radiosonde (fraction of balloon + sonde mass): ~5 m/s ascent. */
+export const RADIOSONDE_FREE_LIFT = 0.6;
 const MIN = 60_000;
 const H = 3600_000;
 const DT = 1; // s, truth integration step
@@ -73,6 +76,7 @@ function modeOf(s: BalloonState): NonNullable<Packet["mode"]> {
   if (s.status === "landed") return "landed";
   if (s.status === "terminated") return "terminated";
   if (s.plan?.source === "auto") return "auto";
+  if (s.plan?.source === "suggested") return "suggested";
   if (s.plan) return s.plan.aggressive ? "maneuver" : s.plan.points.length === 1 ? "hold" : "plan";
   return s.auto?.enabled ? "auto" : "free";
 }
@@ -491,7 +495,7 @@ async function predict(
   field: WindField,
   cmds: CommandRecord[],
   gfsRun: number | null,
-  withSuggestions: boolean,
+  withSuggestions: boolean | "never",
 ): Promise<Prediction> {
   const model = PREDICTION_MODEL.id;
   // Forecast nodes are refetched every other ECMWF run (12 h): halves Open-Meteo usage for a few hours' staleness.
@@ -533,7 +537,7 @@ async function predict(
   const stale = !prev?.suggestions || Date.now() - (prev.suggestionsAt ?? 0) > SUGGEST_EVERY_MS || prev.horizonH !== horizonH;
   let suggestions = prev?.suggestions ?? [];
   let suggestionsAt = prev?.suggestionsAt ?? 0;
-  if (rec.state.status !== "landed" && (withSuggestions || stale)) {
+  if (rec.state.status !== "landed" && !rec.params.latex && withSuggestions !== "never" && (withSuggestions || stale)) {
     try {
       suggestions = await suggest(rec, field, end, model, opts);
       suggestionsAt = Date.now();
@@ -635,7 +639,7 @@ export interface LaunchInput {
   gas?: "He" | "H2";
   holdAltitude?: number; // m, optional hold engaged at launch
   soundings?: 0 | 1 | 2 | null; // autonomous soundings per day (null = by ballast)
-  profile?: "standard" | "strat"; // strat: big envelope, autonomous flight kept within 9–24 km
+  profile?: "standard" | "strat" | "radiosonde"; // strat: big envelope kept within 9–24 km; radiosonde: Kaymont 2000 + RS41-SGP
 }
 
 function num(x: unknown, lo: number, hi: number, def: number) {
@@ -650,16 +654,19 @@ async function buildLaunch(input: LaunchInput, id: string, t: number, kind: "tru
   const lat = num(input.lat, -85, 85, NaN);
   const lon = num(input.lon, -180, 180, NaN);
   const strat = input.profile === "strat";
+  const sonde = input.profile === "radiosonde";
   const base = strat ? { ...DEFAULT_PARAMS, ...STRAT_PARAMS } : DEFAULT_PARAMS;
-  const params: BalloonParams = {
-    ...base,
-    gas: input.gas === "H2" ? "H2" : "He",
-    payloadMass: num(input.payloadMass, 0.2, 10, base.payloadMass),
-    envelopeMass: num(input.envelopeMass, 0.5, 20, base.envelopeMass),
-    vMax: num(input.vMax, 5, 500, base.vMax),
-  };
-  const ballast = num(input.ballast, 0, 20, strat ? STRAT_BALLAST : 4);
-  const freeLift = num(input.freeLift, 0.05, 1, 0.25);
+  const params: BalloonParams = sonde
+    ? { ...RADIOSONDE_PARAMS, gas: input.gas === "H2" ? "H2" : "He" }
+    : {
+        ...base,
+        gas: input.gas === "H2" ? "H2" : "He",
+        payloadMass: clampNum(input.payloadMass, 0.2, 10, base.payloadMass),
+        envelopeMass: clampNum(input.envelopeMass, 0.5, 20, base.envelopeMass),
+        vMax: clampNum(input.vMax, 5, 500, base.vMax),
+      };
+  const ballast = sonde ? 0 : clampNum(input.ballast, 0, 20, strat ? STRAT_BALLAST : 4);
+  const freeLift = clampNum(input.freeLift, 0.05, sonde ? 2 : 1, sonde ? RADIOSONDE_FREE_LIFT : 0.25);
 
   const ground = await terrain(lat, lon);
   const field = sharedField();
@@ -672,7 +679,8 @@ async function buildLaunch(input: LaunchInput, id: string, t: number, kind: "tru
   const groundT = col ? envAt(col, ground).T : standardAtmosphere(ground).T;
 
   const state = initialState({ t, lat, lon, ground, params, ballast, freeLift, groundT });
-  if (input.holdAltitude) applyCommand(state, { type: "hold", altitude: clampNum(input.holdAltitude, 0, 40000, 15000) });
+  if (sonde) state.auto = { enabled: false, cruise: null, soundings: 0 };
+  else if (input.holdAltitude) applyCommand(state, { type: "hold", altitude: clampNum(input.holdAltitude, 0, 40000, 15000) });
   if (input.soundings !== undefined && state.auto) state.auto.soundings = input.soundings;
   if (strat && state.auto) state.auto.band = { ...STRAT_BAND };
 
@@ -754,7 +762,13 @@ export function parseCommand(body: unknown): Command {
         .filter(([t, z]) => Number.isFinite(t) && Number.isFinite(z))
         .slice(0, 400);
       if (!points.length) throw new Error("the plan has no points");
-      return { type: "plan", points, band: clampNum(b.band, 100, 5000, 800), aggressive: b.aggressive === true };
+      return {
+        type: "plan",
+        points,
+        band: clampNum(b.band, 100, 5000, 800),
+        aggressive: b.aggressive === true,
+        source: b.source === "suggested" ? "suggested" : "manual",
+      };
     }
     case "auto":
       return {
@@ -789,6 +803,31 @@ export async function queueCommand(id: string, command: Command) {
   await repredict([rec], sharedField(), undefined, Infinity, command.type === "plan" || command.type === "auto");
   await store.saveBalloons([rec]);
   return cmd;
+}
+
+/**
+ * What-if forecast for a draft plan (planner live preview): the balloon's current state with the draft
+ * uplinked at the next pass, after anything already queued. Nothing is stored.
+ */
+export async function previewPlan(id: string, command: Command) {
+  const store = getStore();
+  const rec = await store.getBalloon(id);
+  if (!rec) throw new Error("no such balloon");
+  if (rec.state.status === "landed") throw new Error("balloon has landed");
+  const now = Date.now();
+  const queued = (await store.getQueuedCommands([id])).filter((c) => c.status === "queued");
+  const draft: CommandRecord = {
+    id: -1,
+    balloonId: id,
+    command,
+    createdAt: now,
+    deliverAt: Math.max(Math.floor(now / MIN) * MIN + MIN, ...queued.map((c) => c.deliverAt)),
+    status: "queued",
+    executedAt: null,
+  };
+  const runs = (await store.getMeta<Record<string, number>>("model_runs")) ?? {};
+  const p = await predict(rec, sharedField(), [...queued, draft], runs[PRED_RUN_MODEL] ?? null, "never");
+  return { path: p.path, floor: p.floor, computedAt: p.computedAt };
 }
 
 export async function cancelCommand(id: string, commandId: number) {

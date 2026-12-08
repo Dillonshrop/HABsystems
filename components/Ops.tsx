@@ -3,7 +3,8 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
-import type { BalloonRecord } from "@/lib/store/types";
+import type { BalloonRecord, PathPoint } from "@/lib/store/types";
+import { indexAreas, type Area, type Indexed } from "@/lib/ui/airspace";
 import { ago, type Units } from "@/lib/ui/format";
 import MissionPanel from "./MissionPanel";
 import LaunchPanel from "./LaunchPanel";
@@ -43,6 +44,11 @@ export default function Ops() {
   const [precipInfo, setPrecipInfo] = useState<string | null>(null);
   const [preview, setPreview] = useState<BalloonRecord | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
+  const [showAllTracks, setShowAllTracks] = useState(false);
+  const [showLanded, setShowLanded] = useState(false);
+  const [showAirspace, setShowAirspace] = useState(false);
+  const [airspace, setAirspace] = useState<Indexed[] | null>(null);
+  const [previewPath, setPreviewPath] = useState<PathPoint[] | null>(null);
   const [now, setNow] = useState(0); // set after mount to avoid a hydration mismatch
   const [err, setErr] = useState<string | null>(null);
 
@@ -76,6 +82,9 @@ export default function Ops() {
     setRadar(localStorage.getItem("hab.radar") === "on");
     setClouds(localStorage.getItem("hab.clouds") === "on");
     setSuggestKind(localStorage.getItem("hab.suggestKind") === "fixed" ? "fixed" : "dips");
+    setShowAllTracks(localStorage.getItem("hab.allTracks") === "on");
+    setShowLanded(localStorage.getItem("hab.landed") === "on");
+    setShowAirspace(localStorage.getItem("hab.airspace") === "on");
     setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
@@ -91,6 +100,29 @@ export default function Ops() {
   const saveRadar = persist<boolean>(setRadar, "hab.radar", (v) => (v ? "on" : "off"));
   const saveClouds = persist<boolean>(setClouds, "hab.clouds", (v) => (v ? "on" : "off"));
   const saveSuggestKind = persist<"dips" | "fixed">(setSuggestKind, "hab.suggestKind", (v) => v);
+  const saveAllTracks = persist<boolean>(setShowAllTracks, "hab.allTracks", (v) => (v ? "on" : "off"));
+  const saveLanded = persist<boolean>(setShowLanded, "hab.landed", (v) => (v ? "on" : "off"));
+  const saveAirspace = persist<boolean>(setShowAirspace, "hab.airspace", (v) => (v ? "on" : "off"));
+
+  // Airspace for the planner: loaded when first switched on, refreshed every 15 minutes while on.
+  useEffect(() => {
+    if (!showAirspace) return;
+    let alive = true;
+    const load = async () => {
+      try {
+        const r = await fetch("/api/airspace");
+        if (r.ok && alive) setAirspace(indexAreas(((await r.json()) as { areas: Area[] }).areas));
+      } catch {
+        /* optional layer */
+      }
+    };
+    load();
+    const id = setInterval(load, 15 * 60_000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [showAirspace]);
 
   const reloadSites = useCallback(async () => {
     const r = await fetch("/api/sites", { cache: "no-store" });
@@ -216,6 +248,11 @@ export default function Ops() {
         modelPrecip={plannerOpen && modelPrecip}
         modelCloud={plannerOpen && modelCloud}
         onPrecipInfo={setPrecipInfo}
+        sites={sites}
+        showAllTracks={showAllTracks}
+        showLanded={showLanded}
+        airspace={plannerOpen && showAirspace ? airspace : null}
+        previewPath={plannerOpen ? previewPath : null}
       />
 
       <div className="topbar">
@@ -322,6 +359,10 @@ export default function Ops() {
           canCommand={canCommand}
           launchSoundings={launchSoundings}
           setLaunchSoundings={setLaunchSoundings}
+          airspace={showAirspace ? airspace : null}
+          showAirspace={showAirspace}
+          setShowAirspace={saveAirspace}
+          onPreviewPath={setPreviewPath}
         />
       )}
 
@@ -351,6 +392,10 @@ export default function Ops() {
         sites={sites}
         reloadSites={reloadSites}
         pickPoint={launchPoint}
+        showAllTracks={showAllTracks}
+        setShowAllTracks={saveAllTracks}
+        showLanded={showLanded}
+        setShowLanded={saveLanded}
       />
     </div>
   );

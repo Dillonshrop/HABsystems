@@ -47,10 +47,12 @@ export default function LaunchPanel(props: Props) {
   const [site, setSite] = useState("");
   const [freeLift, setFreeLift] = useState("25");
   const [ballast, setBallast] = useState("4.0");
-  const [profile, setProfile] = useState<"standard" | "strat">("standard");
-  const pickProfile = (v: "standard" | "strat") => {
+  const [profile, setProfile] = useState<"standard" | "strat" | "radiosonde">("standard");
+  const sonde = profile === "radiosonde";
+  const pickProfile = (v: "standard" | "strat" | "radiosonde") => {
     setProfile(v);
-    setBallast(v === "strat" ? "5.0" : "4.0");
+    setBallast(v === "strat" ? "5.0" : v === "radiosonde" ? "0" : "4.0");
+    setFreeLift(v === "radiosonde" ? "60" : "25");
   };
   const [saveName, setSaveName] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
@@ -90,9 +92,9 @@ export default function LaunchPanel(props: Props) {
     const fl = Number(freeLift);
     const bl = Number(ballast);
     const pl = Number(payload);
-    if (!(fl >= 5 && fl <= 100)) return "Free lift must be 5–100%.";
-    if (!(bl >= 0 && bl <= 20)) return "Ballast must be 0–20 kg.";
-    if (!(pl >= 0.2 && pl <= 10)) return "Payload must be 0.2–10 kg.";
+    if (!(fl >= 5 && fl <= (sonde ? 200 : 100))) return `Free lift must be 5–${sonde ? 200 : 100}%.`;
+    if (!sonde && !(bl >= 0 && bl <= 20)) return "Ballast must be 0–20 kg.";
+    if (!sonde && !(pl >= 0.2 && pl <= 10)) return "Payload must be 0.2–10 kg.";
     const holdM = hold.trim() ? fromUserAlt(Number(hold), units) : undefined;
     return {
       lat: point[0],
@@ -102,7 +104,7 @@ export default function LaunchPanel(props: Props) {
       ballast: bl,
       payloadMass: pl,
       gas,
-      holdAltitude: holdM,
+      holdAltitude: sonde ? undefined : holdM,
       soundings: soundings === "auto" ? null : Number(soundings),
       profile,
     };
@@ -209,10 +211,13 @@ export default function LaunchPanel(props: Props) {
         <select className="in" value={profile} onChange={(e) => pickProfile(e.target.value as typeof profile)}>
           <option value="standard">Standard · 50 m³ envelope, floats ~16 km, soundings down toward the safe floor</option>
           <option value="strat">Stratospheric · 130 m³ envelope, autonomous flight kept within 9–24 km</option>
+          <option value="radiosonde">Traditional radiosonde · Kaymont 2000 g latex + Vaisala RS41-SGP, no control</option>
         </select>
       </div>
       <div className="k" style={{ marginBottom: 6, textTransform: "none" }}>
-        {profile === "strat"
+        {sonde
+          ? "Vehicle · Kaymont 2000 g latex balloon (bursts at 10.5 m diameter, ~606 m³) · RS41-SGP sonde 84 g on a 31 g unwinder with 50 m of line. No ballast, no valve, no parachute: it climbs until the balloon bursts (~33–39 km), then falls fast with the shredded latex."
+          : profile === "strat"
           ? "Vehicle · 130 m³ envelope (4.0 kg), floats ~20–22 km. Sounding dips stay above 11.5 km; cruise stays below 22.5 km."
           : "Vehicle · 50 m³ envelope with 5% pressure margin (2.2 kg)"}
       </div>
@@ -221,14 +226,14 @@ export default function LaunchPanel(props: Props) {
           <span className="k">Free lift %</span>
           <input className="in" value={freeLift} onChange={(e) => setFreeLift(e.target.value)} />
         </div>
-        <div className="field">
+        {!sonde && <div className="field">
           <span className="k">Ballast kg</span>
           <input className="in" value={ballast} onChange={(e) => setBallast(e.target.value)} />
-        </div>
-        <div className="field">
+        </div>}
+        {!sonde && <div className="field">
           <span className="k">Payload kg</span>
           <input className="in" value={payload} onChange={(e) => setPayload(e.target.value)} />
-        </div>
+        </div>}
         <div className="field">
           <span className="k">Lift gas</span>
           <select className="in" value={gas} onChange={(e) => setGas(e.target.value as "He" | "H2")}>
@@ -237,7 +242,12 @@ export default function LaunchPanel(props: Props) {
           </select>
         </div>
       </div>
-      <div className="field" style={{ marginBottom: 8 }}>
+      {sonde && (
+        <div className="k" style={{ marginBottom: 8, textTransform: "none" }}>
+          Free lift {Math.round(((Number(freeLift) || 0) / 100) * 2115)} g on a 2,115 g system (balloon + sonde + unwinder) · 60% ≈ 5 m/s
+        </div>
+      )}
+      {!sonde && <div className="field" style={{ marginBottom: 8 }}>
         <span className="k">Autonomous soundings per day</span>
         <select className="in" value={soundings} onChange={(e) => setSoundings(e.target.value as typeof soundings)}>
           <option value="auto">Automatic (2 while ballast ≥80%, 1 to 35%, then none)</option>
@@ -245,11 +255,11 @@ export default function LaunchPanel(props: Props) {
           <option value="1">1 · whichever is nearest local dawn</option>
           <option value="0">None</option>
         </select>
-      </div>
-      <div className="field" style={{ marginBottom: 12 }}>
+      </div>}
+      {!sonde && <div className="field" style={{ marginBottom: 12 }}>
         <span className="k">Hold altitude after ascent ({altUnit(units)}, optional — disables autonomy)</span>
         <input className="in" placeholder={units === "imperial" ? "49000" : "15000"} value={hold} onChange={(e) => setHold(e.target.value)} />
-      </div>
+      </div>}
 
       <div className="sep" />
       <div className="k" style={{ marginBottom: 6 }}>Pre-launch prediction</div>

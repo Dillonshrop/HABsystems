@@ -31,6 +31,9 @@ export interface BalloonParams {
   chuteCdA?: number; // m², inline parachute drag area (inflates only when falling)
   superpressureMax?: number; // fraction of ambient pressure the full envelope holds before relief venting
   leakPerDay?: number; // fraction of lift gas lost per day through the film
+  /** Latex sounding balloon: free expansion (no envelope limit, no valve, no ballast) until the film
+   * reaches its burst volume (vMax), then the remnants fall with the payload. */
+  latex?: boolean;
 }
 
 export const DEFAULT_PARAMS: BalloonParams = {
@@ -49,6 +52,29 @@ export const DEFAULT_PARAMS: BalloonParams = {
   leakPerDay: 0.003,
 };
 
+/**
+ * Traditional radiosonde: Kaymont 2000 g latex balloon (burst diameter 10.5 m ≈ 606 m³) carrying a
+ * Vaisala RS41-SGP (≈84 g with batteries) on its unwinder (≈31 g, ~50 m of line). No parachute, no
+ * ballast, no valve. After burst the shredded latex and sonde fall together (drag area ≈0.1 m²).
+ */
+export const RADIOSONDE_PARAMS: BalloonParams = {
+  gas: "He",
+  envelopeMass: 2.0,
+  payloadMass: 0.115,
+  vMax: (4 / 3) * Math.PI * Math.pow(10.5 / 2, 3),
+  cd: 0.3,
+  valveArea: 0,
+  valveCd: 0,
+  ballastRate: 0,
+  superheatDay: 2,
+  superheatNight: -1,
+  chuteCdA: 0.1,
+  superpressureMax: 0,
+  leakPerDay: 0,
+  latex: true,
+};
+export const RS41_LINE_M = 50; // unwinder line between balloon and sonde
+
 export type FlightStatus = "ascending" | "float" | "descending" | "landed" | "terminated";
 
 export interface HoldMode {
@@ -61,7 +87,9 @@ export interface FlightPlan {
   points: [number, number][];
   band: number; // m, dead band while cruising
   aggressive: boolean; // manoeuvre: tighter band, bigger and more frequent vent/ballast actions
-  source: "auto" | "manual";
+  /** auto: autonomy's own; suggested: a picked suggestion (edited or not), flown autonomously with weather
+   * avoidance; manual: a plan line the operator drew, flown with full authority. */
+  source: "auto" | "manual" | "suggested";
   dips?: import("./autonomy").Dip[]; // auto plans: the sounding dips it contains
 }
 
@@ -97,6 +125,8 @@ export interface BalloonState {
   floor?: number; // m, current safe altitude floor
   lastBallastAt?: number; // ms
   lastVentAt?: number; // ms
+  burstAt?: number; // ms, latex balloon burst
+  burstAlt?: number; // m
 }
 
 /** Weather inputs for one step (from the forecast column, plus live radar for the actual flight). */
@@ -149,7 +179,7 @@ function deriv(y: Y, s: BalloonState, p: BalloonParams, col: EnvColumn | null, s
   const env = envAt(col, y.z);
   const g = GAS[p.gas];
   const Vfree = (y.mg * g.R * y.Tg) / env.P;
-  const full = Vfree >= p.vMax;
+  const full = !p.latex && Vfree >= p.vMax;
   const V = Math.min(Vfree, p.vMax);
   const Pin = full ? (y.mg * g.R * y.Tg) / p.vMax : env.P;
   const rhoG = Pin / (g.R * y.Tg);
@@ -224,7 +254,16 @@ export function step(s: BalloonState, p: BalloonParams, col: EnvColumn | null, d
   const envNew = envAt(col, s.alt);
   const g = GAS[p.gas];
   const pMax = envNew.P * (1 + (p.superpressureMax ?? 0));
-  if ((s.gasMass * g.R * s.gasT) / p.vMax > pMax) {
+  if (p.latex) {
+    // The film stretches freely until it reaches its burst size.
+    if (s.status !== "terminated" && s.gasMass > 0 && (s.gasMass * g.R * s.gasT) / envNew.P >= p.vMax) {
+      s.status = "terminated";
+      s.burstAt = s.t;
+      s.burstAlt = s.alt;
+      s.gasVented += s.gasMass;
+      s.gasMass = 0;
+    }
+  } else if ((s.gasMass * g.R * s.gasT) / p.vMax > pMax) {
     const keep = (p.vMax * pMax) / (g.R * s.gasT);
     s.gasVented += s.gasMass - keep;
     s.gasMass = keep;
@@ -246,7 +285,7 @@ export function step(s: BalloonState, p: BalloonParams, col: EnvColumn | null, d
     s.ballastQueue = 0;
   }
 
-  if (s.status !== "terminated") autopilot(s, p, envNew.P, sinElev, dt);
+  if (s.status !== "terminated" && !p.latex) autopilot(s, p, envNew.P, sinElev, dt);
 
   s.t += dt * 1000;
 
@@ -361,8 +400,11 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
 
   const g = GAS[p.gas];
   const full = (s.gasMass * g.R * s.gasT) / Pamb >= p.vMax * 0.995;
-  const target = planAlt(plan, now);
-  const ahead = planAlt(plan, now + 300_000);
+  // A suggested plan is flown autonomously: it is lifted clear of the safe floor (forecast weather and
+  // terrain) wherever the schedule would take it lower.
+  const clear = (z: number) => (plan.source === "suggested" ? Math.max(z, floor + 300) : z);
+  const target = clear(planAlt(plan, now));
+  const ahead = clear(planAlt(plan, now + 300_000));
   const slope = (ahead - target) / 300;
   const err = s.alt - target;
   const aggr = plan.aggressive;
@@ -499,7 +541,7 @@ export type Command =
   | { type: "ballast"; grams: number }
   | { type: "hold"; altitude: number; band?: number; aggressive?: boolean }
   | { type: "release_hold" }
-  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean }
+  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested" }
   | { type: "auto"; soundings?: 0 | 1 | 2 | null; cruise?: number | null }
   | { type: "soundings"; perDay: 0 | 1 | 2 | null } // autonomous soundings per day; doesn't change the mode
   | { type: "terminate" };
@@ -527,7 +569,12 @@ export function applyCommand(s: BalloonState, c: Command) {
       break;
     case "plan":
       s.hold = null;
-      s.plan = { points: [...c.points].sort((a, b) => a[0] - b[0]), band: c.band ?? 800, aggressive: !!c.aggressive, source: "manual" };
+      s.plan = {
+        points: [...c.points].sort((a, b) => a[0] - b[0]),
+        band: c.band ?? 800,
+        aggressive: !!c.aggressive,
+        source: c.source === "suggested" ? "suggested" : "manual",
+      };
       if (s.auto) s.auto.enabled = false;
       s.holdClock = 30;
       break;

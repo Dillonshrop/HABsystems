@@ -39,7 +39,7 @@ export interface Packet {
   cloudTop?: number; // m
   rh?: number; // %
   floor?: number; // m, safe floor in use
-  mode?: "auto" | "plan" | "maneuver" | "hold" | "free" | "terminated" | "landed";
+  mode?: "auto" | "suggested" | "plan" | "maneuver" | "hold" | "free" | "terminated" | "landed";
   nextSounding?: number | null; // ms, synoptic time of the next planned dip
 }
 

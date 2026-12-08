@@ -2,9 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail } from "@/lib/ui/types";
-import { WIND_DZ, WIND_TOP, type AltPoint, type WindProfile } from "@/lib/store/types";
+import { WIND_DZ, WIND_TOP, type AltPoint, type PathPoint, type WindProfile } from "@/lib/store/types";
 import { altUnit, fmtAlt, fmtAltShort, fmtSpeed, toUserAlt, windDir, type Units } from "@/lib/ui/format";
 import { solarElevation } from "@/lib/sim/solar";
+import { areaColor, hitsAlong, type Indexed } from "@/lib/ui/airspace";
 
 /**
  * Altitude-vs-time flight planner (wide sheet over the map).
@@ -21,7 +22,6 @@ import { solarElevation } from "@/lib/sim/solar";
 
 type Mode = "view" | "plan" | "floor";
 const H = 3600_000;
-const Z_MAX = 25000;
 
 interface Props {
   d: BalloonDetail;
@@ -45,6 +45,10 @@ interface Props {
   setModelCloud: (v: boolean) => void;
   precipInfo: string | null;
   canCommand: boolean; // verified command code: editing and uplink controls
+  airspace: Indexed[] | null; // restricted / prohibited airspace and TFRs (US)
+  showAirspace: boolean;
+  setShowAirspace: (v: boolean) => void;
+  onPreviewPath?: (path: PathPoint[] | null) => void; // live what-if path for the plan being edited (map)
   launchSoundings: "auto" | "0" | "1" | "2"; // pre-launch: the launch form's setting (re-runs the prediction)
   setLaunchSoundings: (v: "auto" | "0" | "1" | "2") => void;
 }
@@ -67,6 +71,11 @@ export default function PathPlanner(p: Props) {
   const [W, setW] = useState(900);
   const [hover, setHover] = useState<{ t: number; z: number } | null>(null);
   const [playing, setPlaying] = useState(false);
+  // Where the draft came from: a picked suggestion (or the autonomous plan) stays autonomous with weather
+  // avoidance even after edits; a line drawn with NEW PATH (or an edited manual plan) is manual.
+  const [origin, setOrigin] = useState<"manual" | "suggested">("manual");
+  const [livePath, setLivePath] = useState<PathPoint[] | null>(null);
+  const [liveBusy, setLiveBusy] = useState(false);
 
   useEffect(() => setHorizon(String(horizonH)), [horizonH]);
   useEffect(() => {
@@ -82,6 +91,10 @@ export default function PathPlanner(p: Props) {
   const MR = 10;
   const MT = 10;
   const MB = 22;
+  const Z_MAX = useMemo(() => {
+    const top = Math.max(0, ...(pred?.path ?? []).map((q) => q[3]), ...d.track.map((q) => q[3]));
+    return Math.max(25000, Math.ceil((top + 1500) / 5000) * 5000);
+  }, [pred, d.track]);
   const t0 = now - 24 * H;
   const t1 = Math.max(now, p.preview ? d.state.t : now) + horizonH * H;
   const x = (t: number) => ML + ((t - t0) / (t1 - t0)) * (W - ML - MR);
@@ -120,7 +133,8 @@ export default function PathPlanner(p: Props) {
 
   // ------------------------------------------------------------------ editing
 
-  function startPlan(from?: AltPoint[]) {
+  function startPlan(from?: AltPoint[], kind?: "manual" | "suggested") {
+    setOrigin(kind ?? (d.state.plan && d.state.plan.source !== "manual" ? "suggested" : "manual"));
     const base = from ?? (activePlan.length ? activePlan : [[now, d.state.alt] as AltPoint]);
     let pts = base.filter(([t]) => t >= now - 5 * 60_000 && t <= t1);
     if (!pts.length || pts[0][0] > now + 60_000) pts = [[now, Math.round(d.state.alt)], ...pts];
@@ -199,8 +213,39 @@ export default function PathPlanner(p: Props) {
 
   const acceptPlan = async () => {
     if (draft.length < 1) return;
-    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive }, "Flight plan queued for the next pass")) setMode("view");
+    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin }, `${origin === "suggested" ? "Autonomous (suggested)" : "Manual"} plan queued for the next pass`)) setMode("view");
   };
+
+  // Live what-if: re-fly the forecast with the draft as you edit (debounced; the latest edit wins).
+  useEffect(() => {
+    if (mode !== "plan" || !draft.length || !p.canCommand || p.preview) {
+      setLivePath(null);
+      return;
+    }
+    const ctl = new AbortController();
+    const id = setTimeout(async () => {
+      setLiveBusy(true);
+      try {
+        const r = await fetch(`/api/balloon/${d.id}/preview`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-ops-token": token },
+          body: JSON.stringify({ type: "plan", points: draft, aggressive, source: origin }),
+          signal: ctl.signal,
+        });
+        if (r.ok) setLivePath((await r.json()).path);
+      } catch {
+        /* aborted by a newer edit, or offline */
+      } finally {
+        if (!ctl.signal.aborted) setLiveBusy(false);
+      }
+    }, 600);
+    return () => {
+      clearTimeout(id);
+      ctl.abort();
+    };
+  }, [mode, draft, aggressive, origin, d.id, token, p.canCommand, p.preview]);
+  const { onPreviewPath } = p;
+  useEffect(() => onPreviewPath?.(mode === "plan" ? livePath : null), [livePath, mode, onPreviewPath]);
   const saveFloor = async () => {
     if (await post(`/api/balloon/${d.id}/settings`, { floorOverride: floorDraft }, "Safe floor saved")) setMode("view");
   };
@@ -251,7 +296,15 @@ export default function PathPlanner(p: Props) {
     return out;
   }, [d.track, pred, t0, t1]);
 
-  const yTicks = [0, 5000, 10000, 15000, 20000, 25000];
+  // Airspace the forecast (or, while editing, the live preview) passes over.
+  const hits = useMemo(() => {
+    if (!p.showAirspace || !p.airspace) return [];
+    const path = mode === "plan" && livePath ? livePath : (pred?.path ?? []);
+    return hitsAlong(path.filter((q) => q[0] >= now - 10 * 60_000), p.airspace);
+  }, [p.showAirspace, p.airspace, mode, livePath, pred, now]);
+  const conflicts = hits.filter((h) => h.conflict);
+
+  const yTicks = Array.from({ length: Z_MAX / 5000 + 1 }, (_, i) => i * 5000);
   const sel = suggestions.find((s) => s.id === p.selectedSuggestion);
   const landed = d.state.status === "landed";
 
@@ -275,6 +328,9 @@ export default function PathPlanner(p: Props) {
             <button className={p.suggestKind === "fixed" ? "on" : ""} disabled={!hasFixed} onClick={() => p.setSuggestKind("fixed")} title="Hold each altitude, no dips">FIXED ALT</button>
           </span>
         )}
+        <button className={`btn${p.showAirspace ? " primary" : ""}`} onClick={() => p.setShowAirspace(!p.showAirspace)} title="US restricted (R) and prohibited (P) airspace, and active TFRs (VIP in red), shown on the map and where the path passes over them">
+          AIRSPACE {p.showAirspace ? (p.airspace ? "ON" : "…") : "OFF"}
+        </button>
         <button className={`btn${p.modelPrecip ? " primary" : ""}`} onClick={() => p.setModelPrecip(!p.modelPrecip)} title="HRRR over the US for as long as its run goes, ECMWF beyond and elsewhere">
           MODEL PRECIP {p.modelPrecip ? "ON" : "OFF"}
         </button>
@@ -301,8 +357,8 @@ export default function PathPlanner(p: Props) {
         {mode === "view" && !p.preview && p.canCommand && (
           <>
             <button className="btn" disabled={landed} onClick={() => startPlan()}>EDIT PLAN</button>
-            <button className="btn" disabled={landed} onClick={() => startPlan([[now, Math.round(d.state.alt)]])}>NEW PATH</button>
-            {sel && <button className="btn primary" disabled={landed} onClick={() => startPlan(sel.profile)}>USE {fmtAltShort(sel.cruise, units).toUpperCase()} {sel.kind === "fixed" ? "FIXED" : "PATH"}</button>}
+            <button className="btn" disabled={landed} onClick={() => startPlan([[now, Math.round(d.state.alt)]], "manual")}>NEW PATH</button>
+            {sel && <button className="btn primary" disabled={landed} onClick={() => startPlan(sel.profile, "suggested")}>USE {fmtAltShort(sel.cruise, units).toUpperCase()} {sel.kind === "fixed" ? "FIXED" : "PATH"}</button>}
             <button className="btn" disabled={landed} onClick={startFloor}>EDIT FLOOR</button>
             {d.floorOverride?.length ? <button className="btn" disabled={busy} onClick={autoFloorReset}>AUTO FLOOR</button> : null}
             <button className="btn" disabled={busy || landed || d.lastPacket?.mode === "auto"} onClick={resumeAuto}>RESUME AUTONOMY</button>
@@ -310,6 +366,10 @@ export default function PathPlanner(p: Props) {
         )}
         {mode === "plan" && (
           <>
+            <span className="k" style={{ textTransform: "none", color: origin === "suggested" ? "#7dff9a" : "#ffb86b" }} title={origin === "suggested" ? "Flown autonomously: lifted clear of the safe floor (weather, terrain), survival ballast on" : "Full authority: no floor, no weather avoidance"}>
+              {origin === "suggested" ? "AUTONOMOUS · weather avoidance" : "MANUAL · full authority"}
+            </span>
+            <span className="k" style={{ textTransform: "none", color: "#ff7ad9", minWidth: 92 }}>{liveBusy ? "previewing…" : livePath ? "preview ready" : ""}</span>
             <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
               <input type="checkbox" checked={aggressive} onChange={(e) => setAggressive(e.target.checked)} /> manoeuvre (aggressive)
             </label>
@@ -372,6 +432,19 @@ export default function PathPlanner(p: Props) {
             <polygon points={`${poly(floor.filter(([t]) => t >= now))} ${x(Math.min(t1, floor[floor.length - 1][0]))},${y(0)} ${x(Math.max(now, floor[0][0]))},${y(0)}`} fill="rgba(224,93,93,0.07)" />
           )}
 
+          {/* airspace the path passes over: its altitude limits during the overflight */}
+          {hits.map((h) => {
+            const c = areaColor(h.area);
+            const xa = x(h.t0);
+            const xb = Math.max(xa + 2, x(h.t1 + 300_000));
+            return (
+              <g key={`${h.area.id}-${h.t0}`} pointerEvents="none">
+                <rect x={xa} y={y(h.area.hi)} width={xb - xa} height={Math.max(1, y(h.area.lo) - y(h.area.hi))} fill={c} fillOpacity={h.conflict ? 0.22 : 0.1} stroke={c} strokeWidth={h.conflict ? 1.4 : 0.6} strokeDasharray={h.conflict ? undefined : "3 2"} />
+                {xb - xa > 26 && <text x={xa + 3} y={Math.max(MT + 9, y(h.area.hi) + 10)} fill={c} fontSize={9}>{h.area.kind === "TFR" ? (h.area.sub === "VIP" ? "VIP TFR" : "TFR") : h.area.name}</text>}
+              </g>
+            );
+          })}
+
           {/* suggestions */}
           {p.showSpaghetti &&
             suggestions.map((s) => (
@@ -395,6 +468,9 @@ export default function PathPlanner(p: Props) {
             <polyline points={poly(activePlan.length === 1 ? [activePlan[0], [t1, activePlan[0][1]]] : activePlan)} fill="none" stroke="#7fc8ff" strokeWidth={1} opacity={0.7} />
           )}
           {flown.length > 1 && <polyline points={poly(flown)} fill="none" stroke="#e9d23b" strokeWidth={2} />}
+          {mode === "plan" && livePath && livePath.length > 1 && (
+            <polyline points={poly(livePath.map((q) => [q[0], q[3]] as AltPoint))} fill="none" stroke="#ff7ad9" strokeWidth={1.8} strokeDasharray="6 3" opacity={liveBusy ? 0.45 : 1} pointerEvents="none" />
+          )}
 
           {/* scrub time + hover crosshair */}
           {scrubT != null && scrubT >= t0 && scrubT <= t1 && (
@@ -488,6 +564,13 @@ export default function PathPlanner(p: Props) {
         <span><i style={{ background: "#7fc8ff" }} /> active plan</span>
         <span><i style={{ background: "#e05d5d" }} /> safe floor {d.floorOverride?.length ? "(operator)" : "(auto)"}</span>
         <span><i style={{ background: "#03070f", height: 8, border: "1px solid #22344a" }} /> local night</span>
+        {mode === "plan" && <span><i style={{ background: "#ff7ad9" }} /> preview with this draft</span>}
+        {p.showAirspace && <span><i style={{ background: "#b07cff" }} /> restricted · <i style={{ background: "#ff3b3b" }} /> VIP TFR · <i style={{ background: "#ff9f43" }} /> other TFR</span>}
+        {conflicts.length > 0 && (
+          <span style={{ color: "#ff6b6b" }}>
+            ⚠ {mode === "plan" && livePath ? "preview" : "forecast"} enters {conflicts.slice(0, 3).map((h) => `${h.area.kind === "TFR" ? `${h.area.sub ?? "TFR"} TFR` : h.area.name} at ${new Date(h.firstConflict!).toISOString().slice(11, 16)}Z`).join(", ")}{conflicts.length > 3 ? ` +${conflicts.length - 3}` : ""}
+          </span>
+        )}
         {p.showSpaghetti && <span><i style={{ background: "#5fd37a" }} /> suggestions · click one</span>}
         {mode !== "view" && <span className="k" style={{ textTransform: "none" }}>drag points · click to add · double-click to delete · {altUnit(units)} shown on axis</span>}
         {sel && mode === "view" && (

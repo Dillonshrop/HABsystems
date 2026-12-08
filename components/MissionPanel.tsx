@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { BalloonDetail } from "@/lib/ui/types";
 import { labelOf } from "@/lib/wind/models";
@@ -20,8 +20,9 @@ import {
   windDir,
   type Units,
 } from "@/lib/ui/format";
-import { AltitudeChart, BalloonGlyph } from "./charts";
+import { AltitudeChart, BalloonGlyph, RadiosondeGlyph } from "./charts";
 import SkewT, { buildProfile, liftParcel } from "./SkewT";
+import { fmtDT, fmtP, fmtT, fmtW, useUnitPrefs } from "@/lib/ui/unitprefs";
 
 type Tab = "mission" | "soundings" | "command";
 
@@ -58,16 +59,6 @@ export default function MissionPanel(props: Props) {
           </button>
         ))}
       </div>
-      {shown === "mission" && !props.canCommand && (
-        <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
-          <button className={`btn${props.plannerOpen ? " primary" : ""}`} style={{ flex: 1 }} onClick={() => props.setPlannerOpen(!props.plannerOpen)}>
-            {props.plannerOpen ? "CLOSE PATH PLANNER" : "OPEN PATH PLANNER"}
-          </button>
-          <button className={`btn${props.showSpaghetti ? " primary" : ""}`} onClick={() => props.setShowSpaghetti(!props.showSpaghetti)}>
-            SUGGESTIONS {props.showSpaghetti ? "ON" : "OFF"}
-          </button>
-        </div>
-      )}
       {shown === "mission" && <Mission d={d} units={units} now={now} />}
       {shown === "soundings" && <Soundings d={d} units={units} />}
       {shown === "command" && (
@@ -93,7 +84,7 @@ export default function MissionPanel(props: Props) {
  * pressure follows hydrostatically (scale height from the packet's air temperature) and the slack gas
  * volume scales as 1/P (ideal gas, gas temperature held), capped at full inflation.
  */
-function LiveGlyph({ p, landed, now }: { p: NonNullable<BalloonDetail["lastPacket"]>; landed: boolean; now: number }) {
+function LiveGlyph({ p, landed, now, latex, burst }: { p: NonNullable<BalloonDetail["lastPacket"]>; landed: boolean; now: number; latex?: boolean; burst?: boolean }) {
   const dt = landed ? 0 : Math.max(0, Math.min(90, (now - p.t) / 1000));
   const dz = p.vz * dt;
   const P = p.P * Math.exp(-dz / ((287.05 * p.T) / 9.80665));
@@ -101,6 +92,15 @@ function LiveGlyph({ p, landed, now }: { p: NonNullable<BalloonDetail["lastPacke
   const fill = Math.min(1, free);
   const vol = (p.volume / Math.max(1e-6, p.fill)) * fill;
   const sp = free > 1 ? Math.max((p.superpressure ?? 0) / Math.max(1, p.P), free - 1) : 0;
+  if (latex) {
+    return (
+      <RadiosondeGlyph
+        fill={burst ? 0 : fill}
+        burst={!!burst}
+        caption={burst ? "BURST" : `${(2 * Math.cbrt((3 * vol) / (4 * Math.PI))).toFixed(1)} m Ø · ${Math.round(P / 100)} hPa`}
+      />
+    );
+  }
   return (
     <BalloonGlyph
       fill={fill}
@@ -111,18 +111,81 @@ function LiveGlyph({ p, landed, now }: { p: NonNullable<BalloonDetail["lastPacke
   );
 }
 
+/** Place name for the caption ("Dallas, TX, USA"), looked up per ~10 km cell and cached for the session. */
+const placeCache = new Map<string, string>();
+function usePlace(lat?: number, lon?: number) {
+  const key = lat == null || lon == null ? null : `${lat.toFixed(1)},${lon.toFixed(1)}`;
+  const [label, setLabel] = useState<string | null>(key ? placeCache.get(key) ?? null : null);
+  useEffect(() => {
+    if (!key) return;
+    const hit = placeCache.get(key);
+    if (hit) return setLabel(hit);
+    let alive = true;
+    const [a, b] = key.split(",");
+    fetch(`/api/geo?lat=${a}&lon=${b}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.label) placeCache.set(key, j.label);
+        if (alive && j?.label) setLabel(j.label);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [key]);
+  return label;
+}
+
+const MODE_LABEL: Record<string, string> = {
+  auto: "Autonomous",
+  suggested: "Autonomous · suggested path",
+  plan: "Manual plan",
+  maneuver: "Manual manoeuvre",
+  hold: "Altitude hold",
+  free: "Free drift",
+  terminated: "Terminated",
+  landed: "Recovered",
+};
+
 function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: number }) {
   const p = d.lastPacket;
   const s = d.state;
+  const up = useUnitPrefs(units);
+  const place = usePlace(p?.lat, p?.lon);
+  const [tech, setTech] = useState(false);
   if (!p) return <div className="k">Waiting for first packet…</div>;
+  const sonde = !!d.params.latex;
+  const burst = !!s.burstAt;
   const wspd = Math.hypot(p.windU, p.windV);
+  const wdir = String(windDir(p.windU, p.windV)).padStart(3, "0");
+  const landed = s.status === "landed";
+  const verb = landed
+    ? "Landed near"
+    : s.status === "ascending"
+      ? "Climbing over"
+      : s.status === "descending" || s.status === "terminated"
+        ? burst ? "Falling over" : "Descending over"
+        : "Cruising over";
+  const statusText = burst && !landed ? "BURST · FALLING" : s.status.toUpperCase();
+  const mode = sonde ? "Radiosonde · no control" : MODE_LABEL[p.mode ?? "auto"] ?? p.mode;
+  const diam = 2 * Math.cbrt((3 * p.volume) / (4 * Math.PI));
+  const maxAlt = Math.max(p.alt, ...d.track.map((q) => q[3]));
+  const T = (k: number) => (
+    <button className="tog" onClick={up.nextTemp} title="Click to switch °C / °F">{fmtT(k, up.temp)}</button>
+  );
   return (
-    <div style={{ position: "relative" }}>
-      <div style={{ fontFamily: "var(--sans)", fontSize: 15, color: "var(--hi)" }}>
-        <span style={{ color: STATUS_COLOR[s.status] }}>{s.status.toUpperCase()}</span>
+    <div className="mc">
+      <div className="mc-loc">
+        <div className="mc-verb">{verb}</div>
+        <div className="mc-place">{place ?? `${p.lat.toFixed(2)}°, ${p.lon.toFixed(2)}°`}</div>
+        <div className="mc-chips">
+          <span className="chip-s" style={{ color: STATUS_COLOR[s.status], borderColor: STATUS_COLOR[s.status] }}>{statusText}</span>
+          <span className="chip-s">{mode}</span>
+        </div>
       </div>
-      {s.status === "landed" && (
-        <div className="box" style={{ margin: "8px 0 10px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+
+      {landed && (
+        <div className="box" style={{ margin: "0 0 10px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <div>
             <div className="k">Touchdown</div>
             <div style={{ color: "var(--hi)" }}>{s.landedAt ? `${new Date(s.landedAt).toISOString().slice(0, 16).replace("T", " ")}Z` : "—"}</div>
@@ -133,76 +196,99 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
           </a>
         </div>
       )}
-      <div className="k" style={{ marginBottom: 6, textTransform: "none" }}>
-        {fmtLat(p.lat)}, {fmtLat(p.lon)} · from {d.launchSite.name}
-      </div>
       <WeatherAlerts p={p} units={units} />
-      <div className="k" style={{ marginBottom: 10, textTransform: "none" }}>
-        mode <span style={{ color: "var(--hi)" }}>{(p.mode ?? "auto").toUpperCase()}</span>
-        {s.auto?.band ? <span> · strat band {(s.auto.band.min / 1000).toFixed(0)}–{(s.auto.band.max / 1000).toFixed(0)} km</span> : null}
-        {p.nextSounding ? <> · next sounding {new Date(p.nextSounding).toISOString().slice(11, 13)}Z {new Date(p.nextSounding).toISOString().slice(5, 10)}</> : null}
-        {p.floor ? <> · floor {fmtAlt(p.floor, units)}</> : null}
-      </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "3px 10px", marginBottom: 10 }}>
-        <span><span style={{ color: "#e9a23b" }}>▬</span> {fmtTemp(p.T)}</span>
-        <span><span style={{ color: "#e9d23b" }}>▬</span> {Math.round(p.P / 100)} hPa</span>
-        <span><span style={{ color: "#9aa8ff" }}>▬</span> {fmtSpeed(wspd, units)} {String(windDir(p.windU, p.windV)).padStart(3, "0")}°</span>
-        <span><span style={{ color: "#7fc8a9" }}>▬</span> gas {fmtTemp(p.gasT)} ({(p.gasT - p.T >= 0 ? "+" : "") + (p.gasT - p.T).toFixed(1)}K)</span>
-      </div>
-
-      <div style={{ position: "absolute", right: -4, top: 70 }}>
-        <LiveGlyph p={p} landed={s.status === "landed"} now={now} />
-      </div>
-
-      <div className="k">Mission clock</div>
-      <div className="vl">{clock((s.landedAt ?? now) - d.launchedAt)}</div>
-      <div className="k" style={{ textTransform: "none", marginBottom: 10 }}>day hr min sec</div>
-
-      <div style={{ display: "flex", gap: 18, marginBottom: 10 }}>
-        <div>
+      <div className="mc-hero">
+        <div style={{ minWidth: 0 }}>
           <div className="k">Altitude</div>
-          <div className="v">{fmtAlt(p.alt, units)}</div>
+          <div className="mc-big">{fmtAlt(p.alt, units)}</div>
+          <div className="mc-sub">{fmtRate(p.vz, units)}</div>
+          <div className="k" style={{ marginTop: 10 }}>Mission clock</div>
+          <div className="mc-clock">{clock((s.landedAt ?? now) - d.launchedAt)}</div>
+          <div className="k" style={{ textTransform: "none" }}>from {d.launchSite.name}</div>
         </div>
-        <div>
-          <div className="k">Ascent rate</div>
-          <div className="v">{fmtRate(p.vz, units)}</div>
-        </div>
+        <LiveGlyph p={p} landed={landed} now={now} latex={sonde} burst={burst} />
       </div>
 
-      <div className="grid2" style={{ width: 200, marginBottom: 10 }}>
-        <div className="box" style={{ gridColumn: "span 2" }}>
-          <div className="k">Envelope volume</div>
-          <div className="v">{p.volume.toFixed(2)} m³ <span className="k">{Math.round(p.fill * 100)}%</span></div>
-        </div>
-        <div className="box">
-          <div className="k">Battery</div>
-          <div className="v">{Math.round(p.batteryPct)}%</div>
-        </div>
-        <div className="box">
-          <div className="k">Solar</div>
-          <div className="v">{p.solarW.toFixed(1)} W</div>
-        </div>
-        <div className="box" style={{ gridColumn: "span 2" }}>
-          <div className="k">Ballast</div>
-          <div className="v">{Math.round(p.ballastPct ?? 100)}% · {(p.ballast * 1000).toFixed(0)} g</div>
-          {(p.ballastQueue ?? 0) > 0.0005 && <div className="k" style={{ color: "var(--amber)", textTransform: "none" }}>dropping · {(p.ballastQueue * 1000).toFixed(0)} g left</div>}
-        </div>
+      <div className="mc-tiles">
+        <button className="tile" onClick={up.nextTemp} title="Click to switch °C / °F">
+          <span className="k">Air</span>
+          <span className="val">{fmtT(p.T, up.temp)}</span>
+        </button>
+        <button className="tile" onClick={up.nextWind} title="Click to switch kt / mph / m/s">
+          <span className="k">Wind {wdir}°</span>
+          <span className="val">{fmtW(wspd, up.wind)}</span>
+        </button>
+        <button className="tile" onClick={up.nextPres} title="Click to switch hPa / inHg">
+          <span className="k">Pressure</span>
+          <span className="val">{fmtP(p.P, up.pres)}</span>
+        </button>
       </div>
 
-      <div className="sep" />
-      <div className="row"><span className="k">Lift gas</span><span>{p.gasMass.toFixed(3)} kg {d.params.gas}</span></div>
-      <div className="row"><span className="k">Free lift</span><span>{(p.freeLift * 1000).toFixed(0)} g</span></div>
-      <div className="row"><span className="k">Gas vented</span><span>{(s.gasVented * 1000).toFixed(0)} g</span></div>
-      <div className="row"><span className="k">Sun elevation</span><span>{p.sunElev.toFixed(1)}°</span></div>
-      <div className="row"><span className="k">Envelope pressure</span><span>{p.superpressure ? `+${p.superpressure} Pa (full)` : "slack"}</span></div>
-      <div className="row"><span className="k">Ice / water load</span><span>{Math.round((p.ice ?? 0) * 1000)} g / {Math.round((p.water ?? 0) * 1000)} g</span></div>
-      <div className="row"><span className="k">Precip at balloon</span><span>{(p.precip ?? 0).toFixed(1)} mm/h{p.radarDbz != null ? ` · radar ${p.radarDbz} dBZ` : ""}</span></div>
-      <div className="row"><span className="k">Cloud / icing</span><span>{p.inCloud ? "in cloud" : "clear"}{p.icing ? ` · ${["", "light", "moderate", "severe"][p.icing]} icing` : ""}</span></div>
-      <div className="row"><span className="k">Humidity</span><span>{p.rh != null ? `${p.rh}%` : "—"}</span></div>
-      <div className="row"><span className="k">Plan</span><span>{s.plan ? (s.plan.source === "auto" ? "autonomous" : s.plan.points.length === 1 ? `hold ${fmtAlt(s.plan.points[0][1], units)}` : `operator, ${s.plan.points.length} pts`) + (s.plan.aggressive ? " · manoeuvre" : "") : "none"}</span></div>
-      <div className="row"><span className="k">Wind models</span><span>{p.models.map(labelOf).join(" · ") || "—"} (this packet)</span></div>
-      <div className="row"><span className="k">Last packet</span><span>{ago(now - p.t)}</span></div>
+      <div className="mc-tiles">
+        {sonde ? (
+          <>
+            <div className="tile">
+              <span className="k">Balloon</span>
+              <span className="val">{burst ? "burst" : `${diam.toFixed(1)} m`}</span>
+              <span className="k" style={{ textTransform: "none" }}>bursts at 10.5 m</span>
+            </div>
+            <div className="tile">
+              <span className="k">{burst ? "Burst alt" : "Peak"}</span>
+              <span className="val">{fmtAlt(burst ? (s.burstAlt ?? maxAlt) : maxAlt, units)}</span>
+            </div>
+            <div className="tile">
+              <span className="k">Sonde</span>
+              <span className="val">RS41</span>
+              <span className="k" style={{ textTransform: "none" }}>no parachute</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="tile">
+              <span className="k">Ballast</span>
+              <span className="val">{Math.round(p.ballastPct ?? 100)}%</span>
+              <span className="k" style={{ textTransform: "none" }}>{(p.ballast * 1000).toFixed(0)} g{(p.ballastQueue ?? 0) > 0.0005 ? " · dropping" : ""}</span>
+            </div>
+            <div className="tile">
+              <span className="k">Envelope</span>
+              <span className="val">{Math.round(p.fill * 100)}%</span>
+              <span className="k" style={{ textTransform: "none" }}>{p.volume.toFixed(1)} m³</span>
+            </div>
+            <div className="tile">
+              <span className="k">Battery</span>
+              <span className="val">{Math.round(p.batteryPct)}%</span>
+              <span className="k" style={{ textTransform: "none" }}>solar {p.solarW.toFixed(1)} W</span>
+            </div>
+          </>
+        )}
+      </div>
+
+      <button className="mc-tech-toggle" onClick={() => setTech(!tech)} aria-expanded={tech}>
+        <span>Technical details</span>
+        <span style={{ transform: tech ? "rotate(180deg)" : "none", transition: "transform .15s" }}>▾</span>
+      </button>
+      {tech && (
+        <div className="mc-tech">
+          <div className="row"><span className="k">Position</span><span>{fmtLat(p.lat)}, {fmtLat(p.lon)}</span></div>
+          <div className="row"><span className="k">Mode</span><span>{(p.mode ?? "auto").toUpperCase()}{s.auto?.band ? ` · band ${(s.auto.band.min / 1000).toFixed(0)}–${(s.auto.band.max / 1000).toFixed(0)} km` : ""}</span></div>
+          {p.floor ? <div className="row"><span className="k">Safe floor</span><span>{fmtAlt(p.floor, units)}</span></div> : null}
+          {p.nextSounding ? <div className="row"><span className="k">Next sounding</span><span>{new Date(p.nextSounding).toISOString().slice(5, 13).replace("T", " ")}Z</span></div> : null}
+          <div className="row"><span className="k">Plan</span><span>{s.plan ? (s.plan.source === "auto" ? "autonomous" : s.plan.source === "suggested" ? `suggested, ${s.plan.points.length} pts (autonomous)` : s.plan.points.length === 1 ? `hold ${fmtAlt(s.plan.points[0][1], units)}` : `manual, ${s.plan.points.length} pts`) + (s.plan.aggressive ? " · manoeuvre" : "") : "none"}</span></div>
+          <div className="row"><span className="k">Gas temperature</span><span>{T(p.gasT)} <span className="k">({fmtDT(p.gasT - p.T, up.temp)})</span></span></div>
+          <div className="row"><span className="k">Lift gas</span><span>{p.gasMass.toFixed(3)} kg {d.params.gas}</span></div>
+          <div className="row"><span className="k">Free lift</span><span>{(p.freeLift * 1000).toFixed(0)} g</span></div>
+          <div className="row"><span className="k">Gas vented</span><span>{(s.gasVented * 1000).toFixed(0)} g</span></div>
+          {!sonde && <div className="row"><span className="k">Envelope pressure</span><span>{p.superpressure ? `+${p.superpressure} Pa (full)` : "slack"}</span></div>}
+          <div className="row"><span className="k">Sun elevation</span><span>{p.sunElev.toFixed(1)}°</span></div>
+          <div className="row"><span className="k">Ice / water load</span><span>{Math.round((p.ice ?? 0) * 1000)} g / {Math.round((p.water ?? 0) * 1000)} g</span></div>
+          <div className="row"><span className="k">Precip at balloon</span><span>{(p.precip ?? 0).toFixed(1)} mm/h{p.radarDbz != null ? ` · radar ${p.radarDbz} dBZ` : ""}</span></div>
+          <div className="row"><span className="k">Cloud / icing</span><span>{p.inCloud ? "in cloud" : "clear"}{p.icing ? ` · ${["", "light", "moderate", "severe"][p.icing]} icing` : ""}</span></div>
+          <div className="row"><span className="k">Humidity</span><span>{p.rh != null ? `${p.rh}%` : "—"}</span></div>
+          <div className="row"><span className="k">Wind models</span><span>{p.models.map(labelOf).join(" · ") || "—"}</span></div>
+          <div className="row"><span className="k">Last packet</span><span>{ago(now - p.t)}</span></div>
+        </div>
+      )}
     </div>
   );
 }

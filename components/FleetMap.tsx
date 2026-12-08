@@ -6,6 +6,7 @@ import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
 import { fmtAltShort, unwrap, type Units } from "@/lib/ui/format";
 import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/lib/ui/precip";
+import { activeAt, areaColor, type Indexed } from "@/lib/ui/airspace";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
@@ -42,6 +43,11 @@ interface Props {
   modelCloud: boolean; // model cloud cover overlay at scrubT (low opacity)
   onPrecipInfo?: (text: string | null) => void;
   units: Units;
+  sites: { id: string; name: string; lat: number; lon: number }[]; // launch sites: subtle green rings
+  showAllTracks: boolean; // flown tracks of every balloon aloft (else only the selected one)
+  showLanded: boolean; // landed balloons on the map (their tracks only when selected)
+  airspace: Indexed[] | null; // shown when the planner's AIRSPACE toggle is on
+  previewPath: PathPoint[] | null; // planner live preview of a draft plan
 }
 
 /** Position on a forecast path at time t (linear between points), or null outside it. */
@@ -72,6 +78,9 @@ export default function FleetMap(props: Props) {
   const radarLayer = useRef<L.TileLayer | null>(null);
   const cloudLayer = useRef<L.LayerGroup | null>(null);
   const scrubLayer = useRef<L.LayerGroup | null>(null);
+  const siteLayer = useRef<L.LayerGroup | null>(null);
+  const airLayer = useRef<L.LayerGroup | null>(null);
+  const draftLayer = useRef<L.LayerGroup | null>(null);
   const precipModel = useRef<MercImageLayer | null>(null);
   const cloudModel = useRef<MercImageLayer | null>(null);
   const [frames, setFrames] = useState<ModelFrames | null>(null);
@@ -90,10 +99,13 @@ export default function FleetMap(props: Props) {
     m.createPane("labels").style.zIndex = "350";
     m.getPane("labels")!.style.pointerEvents = "none";
     baseLayer.current = L.layerGroup().addTo(m);
+    airLayer.current = L.layerGroup().addTo(m);
+    siteLayer.current = L.layerGroup().addTo(m);
     fleetLayer.current = L.layerGroup().addTo(m);
     selLayer.current = L.layerGroup().addTo(m);
     launchLayer.current = L.layerGroup().addTo(m);
     scrubLayer.current = L.layerGroup().addTo(m);
+    draftLayer.current = L.layerGroup().addTo(m);
     // Balloon markers don't bubble clicks, so a map click means empty space: pick a launch point, or deselect.
     m.on("click", (e) => {
       if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
@@ -197,7 +209,59 @@ export default function FleetMap(props: Props) {
     cloudLayer.current = g;
   }, [clouds]);
 
-  // Fleet: flown tracks and markers. Forecasts are drawn for the selected balloon only (below).
+  // Launch sites: subtle green rings (name on hover).
+  useEffect(() => {
+    const g = siteLayer.current;
+    if (!g) return;
+    g.clearLayers();
+    for (const s of props.sites) {
+      L.circleMarker([s.lat, s.lon], { radius: 6, color: "#5fd37a", weight: 1.2, opacity: 0.55, fill: false, bubblingMouseEvents: false })
+        .bindTooltip(s.name, { direction: "top", className: "fc-tip" })
+        .addTo(g);
+    }
+  }, [props.sites]);
+
+  // Airspace (planner toggle): restricted / prohibited areas and TFRs active over the next few days.
+  useEffect(() => {
+    const g = airLayer.current;
+    if (!g) return;
+    g.clearLayers();
+    const t = Date.now();
+    for (const a of props.airspace ?? []) {
+      if (a.to != null && a.to < t) continue;
+      const c = areaColor(a);
+      const soon = activeAt(a, t);
+      const lim = (z: number) => (units === "imperial" ? `${Math.round(z * 3.28084).toLocaleString()} ft` : `${Math.round(z).toLocaleString()} m`);
+      const when = a.from ? ` · ${new Date(a.from).toISOString().slice(5, 16).replace("T", " ")}Z–${a.to ? new Date(a.to).toISOString().slice(5, 16).replace("T", " ") + "Z" : "?"}` : a.times ? ` · ${a.times}` : "";
+      L.polygon(a.rings.map((r) => r.map(([x, y]) => [y, x] as [number, number])), {
+        color: c,
+        weight: a.kind === "TFR" ? 1.4 : 0.8,
+        opacity: soon ? 0.9 : 0.5,
+        fillColor: c,
+        fillOpacity: a.kind === "TFR" ? 0.14 : 0.07,
+        dashArray: soon ? undefined : "4 3",
+        bubblingMouseEvents: false,
+      })
+        .bindTooltip(`${a.kind === "TFR" ? `${a.sub ?? ""} TFR ${a.name}` : a.name} · ${lim(a.lo)}–${lim(a.hi)}${when}`, { sticky: true, className: "fc-tip" })
+        .addTo(g);
+    }
+  }, [props.airspace, units]);
+
+  // Planner live preview of the plan being edited.
+  useEffect(() => {
+    const g = draftLayer.current;
+    if (!g) return;
+    g.clearLayers();
+    const fp = props.previewPath;
+    if (!fp || fp.length < 2 || !detail) return;
+    const pts = unwrap(fp.map((q) => [q[1], q[2]] as [number, number]));
+    const tr = unwrap(detail.track.map((q) => [q[1], q[2]] as [number, number]));
+    const sh = (tr.at(-1)?.[1] ?? detail.state.lon) - pts[0][1];
+    L.polyline(pts.map(([a, b]) => [a, b + sh] as [number, number]), { color: "#ff7ad9", weight: 2.4, opacity: 0.95, dashArray: "6 5", interactive: false }).addTo(g);
+  }, [props.previewPath, detail]);
+
+  // Fleet: markers for balloons aloft (and landed ones if enabled); flown tracks for the selected balloon,
+  // or for every balloon aloft when "all tracks" is on. Landed balloons show a track only when selected.
   useEffect(() => {
     const g = fleetLayer.current;
     if (!g || !fleet) return;
@@ -205,7 +269,9 @@ export default function FleetMap(props: Props) {
     for (const b of fleet.balloons) {
       const sel = b.id === selected;
       const landed = b.status === "landed";
-      if (!(sel && detail)) {
+      if (landed && !sel && !props.showLanded) continue;
+      const drawTrack = sel ? !detail : !landed && props.showAllTracks;
+      if (drawTrack) {
         L.polyline(unwrap(b.track), {
           color: landed && !sel ? "#8a96a3" : YELLOW,
           weight: sel ? 2.5 : 1.8,
@@ -231,7 +297,7 @@ export default function FleetMap(props: Props) {
         .on("click", () => cb.current.onSelect(b.id))
         .addTo(g);
     }
-  }, [fleet, selected, detail]);
+  }, [fleet, selected, detail, props.showAllTracks, props.showLanded]);
 
   // Selected balloon: full-resolution track, GFS forecast (ascent/descent emphasized), GFS spaghetti.
   useEffect(() => {
