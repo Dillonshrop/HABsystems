@@ -43,12 +43,14 @@ interface Props {
 
 /** Everything that isn't flight-critical lives here, out of the way of the map. */
 export default function MenuDrawer(p: Props) {
-  const [section, setSection] = useState<Section>("fleet");
+  const [picked, setSection] = useState<Section>("fleet");
   if (!p.open) return null;
+  const unlocked = p.tokenStatus === "ok"; // launches and launch sites need a verified command code
+  const section = picked === "sites" && !unlocked ? "fleet" : picked;
   const items: [Section, string][] = [
     ["fleet", "Fleet"],
     ["map", "Map layers"],
-    ["sites", "Launch sites"],
+    ...(unlocked ? ([["sites", "Launch sites"]] as [Section, string][]) : []),
     ["data", "Data & KML"],
     ["settings", "Settings"],
   ];
@@ -64,13 +66,17 @@ export default function MenuDrawer(p: Props) {
             {label}
           </button>
         ))}
-        <div className="sep" />
-        <button className="btn primary" style={{ width: "100%" }} onClick={p.onNewLaunch}>+ NEW LAUNCH</button>
+        {unlocked && (
+          <>
+            <div className="sep" />
+            <button className="btn primary" style={{ width: "100%" }} onClick={p.onNewLaunch}>+ NEW LAUNCH</button>
+          </>
+        )}
       </div>
       <div className="drawer-body">
         {section === "fleet" && <Fleet {...p} />}
         {section === "map" && <MapLayers {...p} />}
-        {section === "sites" && <Sites {...p} />}
+        {section === "sites" && unlocked && <Sites {...p} />}
         {section === "data" && <Data />}
         {section === "settings" && <Settings {...p} />}
       </div>

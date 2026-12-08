@@ -4,8 +4,9 @@ import { bad, denied, opsAuthorized } from "@/lib/server/auth";
 
 export const dynamic = "force-dynamic";
 
-/** Saved launch sites (none by default). */
-export async function GET() {
+/** Saved launch sites (none by default); ops only, like launching. */
+export async function GET(req: NextRequest) {
+  if (!opsAuthorized(req)) return denied();
   return NextResponse.json(await getSites());
 }
 

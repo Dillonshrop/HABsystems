@@ -129,10 +129,12 @@ export default function Ops() {
     };
   }, [showAirspace]);
 
+  // Launch sites are part of launching: only fetched (and shown) once the command code is verified.
   const reloadSites = useCallback(async () => {
-    const r = await fetch("/api/sites", { cache: "no-store" });
+    if (tokenStatus !== "ok") return setSites([]);
+    const r = await fetch("/api/sites", { cache: "no-store", headers: { "x-ops-token": token } });
     if (r.ok) setSites(await r.json());
-  }, []);
+  }, [tokenStatus, token]);
   useEffect(() => {
     reloadSites();
   }, [reloadSites]);
@@ -148,6 +150,10 @@ export default function Ops() {
     verifyToken("");
   };
   const canCommand = tokenStatus === "ok";
+  const phone = usePhoneHeight();
+  useEffect(() => {
+    if (!canCommand) setLaunching(false);
+  }, [canCommand]);
 
   const loadFleet = useCallback(async () => {
     try {
@@ -203,9 +209,9 @@ export default function Ops() {
   const startLaunch = () => {
     setMenuOpen(false);
     setSelected(null);
-    setLaunching(true);
+    if (canCommand) setLaunching(true);
   };
-  const panelOpen = launching || (selected && detail);
+  const panelOpen = (launching && canCommand) || (selected && detail);
   // Pre-launch prediction shown like a selected balloon (map, planner, scrubber) while in launch mode.
   const previewDetail: BalloonDetail | null =
     launching && preview
@@ -246,8 +252,8 @@ export default function Ops() {
         mapStyle={mapStyle}
         radar={radar}
         clouds={clouds}
-        bottomInset={plannerOpen && mapDetail ? 370 : 0}
-        leftInset={panelOpen ? 340 : 0}
+        bottomInset={phone ? (plannerOpen && mapDetail ? phone * 0.62 : panelOpen ? phone * 0.5 : 0) : plannerOpen && mapDetail ? 370 : 0}
+        leftInset={phone ? 0 : panelOpen ? 340 : 0}
         suggestKind={suggestKind}
         scrubT={plannerOpen ? scrubT : null}
         units={units}
@@ -291,7 +297,7 @@ export default function Ops() {
           <div className="side-head">
             <button className="btn menu-btn" onClick={() => setMenuOpen(true)} aria-label="Menu">☰</button>
           </div>
-          {launching ? (
+          {launching && canCommand ? (
             <LaunchPanel
               point={launchPoint}
               setPoint={setLaunchPoint}
@@ -408,4 +414,21 @@ export default function Ops() {
       />
     </div>
   );
+}
+
+/** Viewport height on a handheld-width screen (≤ 700 px wide), else 0: the panel becomes a bottom sheet there. */
+function usePhoneHeight() {
+  const [h, setH] = useState(0);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 700px)");
+    const upd = () => setH(mq.matches ? window.innerHeight : 0);
+    upd();
+    mq.addEventListener("change", upd);
+    window.addEventListener("resize", upd);
+    return () => {
+      mq.removeEventListener("change", upd);
+      window.removeEventListener("resize", upd);
+    };
+  }, []);
+  return h;
 }

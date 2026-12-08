@@ -81,7 +81,7 @@ export default function PathPlanner(p: Props) {
   useEffect(() => {
     const el = svg.current?.parentElement;
     if (!el) return;
-    const ro = new ResizeObserver(() => setW(Math.max(500, el.clientWidth)));
+    const ro = new ResizeObserver(() => setW(Math.max(280, el.clientWidth)));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -625,7 +625,7 @@ function WindPanel(p: {
   for (const w of winds) if (!prof || Math.abs(w.t - t) < Math.abs(prof.t - t)) prof = w;
   if (!prof || Math.abs(prof.t - t) > 2 * H) {
     return (
-      <div style={{ width: PW, borderLeft: "1px solid var(--line2)", padding: 8 }} className="k">
+      <div style={{ width: PW, borderLeft: "1px solid var(--line2)", padding: 8 }} className="k wind-side">
         Wind profile appears once the forecast has winds.
       </div>
     );
@@ -654,7 +654,7 @@ function WindPanel(p: {
     dirSegs[dirSegs.length - 1].push(`${xd(l.dir).toFixed(1)},${y(l.z).toFixed(1)}`);
   });
   return (
-    <svg width={PW} height={HGT} style={{ display: "block", borderLeft: "1px solid var(--line2)", background: "#081018", flex: "none" }}>
+    <svg className="wind-side" width={PW} height={HGT} style={{ display: "block", borderLeft: "1px solid var(--line2)", background: "#081018", flex: "none" }}>
       {[0, 90, 180, 270, 360].map((d) => (
         <line key={d} x1={xd(d)} x2={xd(d)} y1={p.MT} y2={HGT - p.MB} stroke="#132131" />
       ))}

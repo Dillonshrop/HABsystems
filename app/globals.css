@@ -135,3 +135,50 @@ button.tile:hover { border-color: #4a6178; background: #13202f; }
 /* Flight replay */
 .replay { border: 1px solid var(--line2); padding: 7px 8px; margin: 0 0 10px; display: flex; flex-direction: column; gap: 6px; }
 .replay-bar { width: 100%; accent-color: var(--yellow); margin: 2px 0; }
+
+/* ---------------------------------------------------------------- handheld (phones, ≤ 700 px wide)
+   Desktop layout is untouched: everything below applies only on narrow screens. The side panel becomes a
+   bottom sheet over the lower half of the map, the planner a full-width sheet, the menu a full-screen page. */
+@media (max-width: 700px) {
+  input, select, textarea, .in { font-size: 16px; } /* iOS zooms into smaller inputs on focus */
+  .btn { padding: 8px 10px; }
+  .tab { padding: 10px 0; }
+  .nav-item { padding: 10px 8px; }
+  .list-item { padding: 8px 10px; }
+  .leaflet-control-zoom { display: none; } /* pinch to zoom */
+
+  .mini { left: 8px; right: 8px; top: calc(8px + env(safe-area-inset-top)); gap: 8px; flex-wrap: wrap; }
+  .mini .menu-btn { padding: 8px 12px; font-size: 16px; }
+  .topbar { right: 8px; top: calc(62px + env(safe-area-inset-top)); }
+  .topbar .chip { padding: 3px 6px; font-size: 10.5px; }
+  .layerbar { right: 8px; top: calc(92px + env(safe-area-inset-top)); }
+  .layerbar button { padding: 8px 9px; }
+
+  .side { top: auto; width: 100%; height: 50dvh; border-right: 0; border-top: 1px solid var(--line2); box-shadow: 0 -8px 24px rgba(0,0,0,0.45); padding-bottom: env(safe-area-inset-bottom); }
+  .side-head { top: 8px; right: 40px; }
+  .side .side-scroll { padding: 10px 12px 16px; }
+  .side .callsign { font-size: 20px !important; }
+  .mc-big { font-size: 26px; }
+  .mc-hero svg { width: auto !important; height: 128px; }
+  .leaflet-bottom { z-index: 790; } /* attribution tucks under the bottom sheet */
+  .mc-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  table.wind { font-size: 10px; }
+
+  .planner { left: 0; background: #0c1622; max-height: 62dvh; overflow-y: auto; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); }
+  .planner-bar { gap: 6px; }
+  .planner .wind-side { display: none !important; } /* inline display wins otherwise */
+  .planner-foot { display: none; }
+  .scrub { padding: 8px 4px; flex-wrap: wrap; }
+  .scrub input[type="range"] { min-width: 100%; order: -1; height: 28px; }
+
+  .drawer { width: 100vw; flex-direction: column; }
+  .drawer-nav { width: 100%; border-right: 0; border-bottom: 1px solid var(--line); flex-direction: row; flex-wrap: wrap; align-items: center; gap: 2px; padding: calc(10px + env(safe-area-inset-top)) 10px 8px; }
+  .drawer-nav > div:first-child { width: 100%; margin-bottom: 4px !important; }
+  .drawer-nav .nav-item { border-left: 0; border-bottom: 2px solid transparent; }
+  .drawer-nav .nav-item.on { border-bottom-color: var(--yellow); }
+  .drawer-nav .sep { display: none; }
+  .drawer-nav .btn.primary { width: auto !important; margin-left: auto; }
+  .drawer-body { padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); }
+
+  .skewt-modal > div { width: 100vw; max-height: 100dvh; }
+}
