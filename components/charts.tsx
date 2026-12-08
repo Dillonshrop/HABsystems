@@ -79,21 +79,23 @@ export function SoundingChart({ samples, units }: { samples: [number, number, nu
   );
 }
 
-/** Envelope outline whose width follows the fill fraction (zero-pressure balloons are slack below ceiling). */
 /**
- * Envelope as it looks now. A zero-pressure balloon's lift gas sits in a bubble at the crown and the rest
- * of the film hangs slack beneath it; the bubble grows (volume ∝ fill) until at full inflation the
- * envelope takes its natural teardrop shape. Superpressure bulges it slightly; ice/water tints the film.
+ * Envelope as it looks now, drawn to scale by gas volume (fill = V / Vmax). A zero-pressure balloon's lift
+ * gas sits in a bubble at the crown with the rest of the film hanging slack beneath it. A part-filled
+ * bubble is near-spherical, so its width grows as fill^(1/3) (≈ half the full width at launch, ~10%) and
+ * it stretches into the natural teardrop as it fills (height ∝ fill^0.6). Superpressure bulges it
+ * slightly; ice/water tints the film.
  */
-export function BalloonGlyph({ fill, superpressure = 0, loading = 0 }: { fill: number; superpressure?: number; loading?: number }) {
-  const f = Math.max(0.01, Math.min(1, fill));
+export function BalloonGlyph({ fill, superpressure = 0, loading = 0, caption }: { fill: number; superpressure?: number; loading?: number; caption?: string }) {
+  const f = Math.max(0.005, Math.min(1, fill));
   const TOP = 8;
   const H = 150; // crown to the film's bottom fitting
   const R = 38 * (1 + Math.min(0.05, Math.max(0, superpressure)) * 0.8);
-  const k = Math.cbrt(f); // bubble scale: volume ∝ k³
-  const hb = H * k;
-  const rb = R * k;
-  const shape = (x: number) => Math.sin(Math.PI * Math.pow(Math.max(0, Math.min(1, x)), 0.7)); // natural shape
+  const hb = H * Math.pow(f, 0.6);
+  const rb = R * Math.cbrt(f);
+  // Round bubble when part-filled (exponent ~1), natural teardrop when full (0.7).
+  const a = 0.95 - 0.25 * f;
+  const shape = (x: number) => Math.sin(Math.PI * Math.pow(Math.max(0, Math.min(1, x)), a));
   const n = 28;
   const right: string[] = [];
   const left: string[] = [];
@@ -133,7 +135,7 @@ export function BalloonGlyph({ fill, superpressure = 0, loading = 0 }: { fill: n
     return `M${pts.join(" L")}`;
   });
   return (
-    <svg viewBox="0 0 100 200" style={{ width: 86 }} aria-hidden="true">
+    <svg viewBox="0 0 100 202" style={{ width: 86 }} aria-hidden="true">
       {tail.length > 0 && <path d={`M${tail.join(" L")} Z`} fill={film} fillOpacity={0.35} stroke="#d8e2ee" strokeWidth={0.5} />}
       <path d={bubble} fill={film} fillOpacity={0.22 + 0.25 * f} stroke={iced ? "#e6f4ff" : "#d8e2ee"} strokeWidth={iced ? 1.2 : 0.8} />
       {gores.map((d, i) => (
@@ -141,6 +143,9 @@ export function BalloonGlyph({ fill, superpressure = 0, loading = 0 }: { fill: n
       ))}
       <line x1={50} y1={bottom} x2={50} y2={182} stroke="#d8e2ee" strokeWidth={0.8} />
       <rect x={44} y={182} width={12} height={12} fill="#8c9aab" />
+      {caption && (
+        <text x={50} y={199} textAnchor="middle" fontSize={7.5} fill="#8c9aab" fontFamily="var(--mono, monospace)">{caption}</text>
+      )}
     </svg>
   );
 }

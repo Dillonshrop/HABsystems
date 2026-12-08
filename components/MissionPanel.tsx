@@ -88,6 +88,29 @@ export default function MissionPanel(props: Props) {
   );
 }
 
+/**
+ * The envelope at this moment: between packets the altitude is carried forward at the last vertical rate,
+ * pressure follows hydrostatically (scale height from the packet's air temperature) and the slack gas
+ * volume scales as 1/P (ideal gas, gas temperature held), capped at full inflation.
+ */
+function LiveGlyph({ p, landed, now }: { p: NonNullable<BalloonDetail["lastPacket"]>; landed: boolean; now: number }) {
+  const dt = landed ? 0 : Math.max(0, Math.min(90, (now - p.t) / 1000));
+  const dz = p.vz * dt;
+  const P = p.P * Math.exp(-dz / ((287.05 * p.T) / 9.80665));
+  const free = (p.fill * p.P) / P; // V/Vmax if the film could stretch
+  const fill = Math.min(1, free);
+  const vol = (p.volume / Math.max(1e-6, p.fill)) * fill;
+  const sp = free > 1 ? Math.max((p.superpressure ?? 0) / Math.max(1, p.P), free - 1) : 0;
+  return (
+    <BalloonGlyph
+      fill={fill}
+      superpressure={sp}
+      loading={(p.ice ?? 0) + (p.water ?? 0)}
+      caption={`${Math.round(fill * 100)}% · ${vol.toFixed(vol < 10 ? 1 : 0)} m³ · ${Math.round(P / 100)} hPa`}
+    />
+  );
+}
+
 function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: number }) {
   const p = d.lastPacket;
   const s = d.state;
@@ -129,7 +152,7 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
       </div>
 
       <div style={{ position: "absolute", right: -4, top: 70 }}>
-        <BalloonGlyph fill={p.fill} superpressure={(p.superpressure ?? 0) / Math.max(1, p.P)} loading={(p.ice ?? 0) + (p.water ?? 0)} />
+        <LiveGlyph p={p} landed={s.status === "landed"} now={now} />
       </div>
 
       <div className="k">Mission clock</div>
