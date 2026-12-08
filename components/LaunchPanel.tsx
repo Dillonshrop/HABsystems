@@ -94,7 +94,6 @@ export default function LaunchPanel(props: Props) {
     if (!(bl >= 0 && bl <= 20)) return "Ballast must be 0–20 kg.";
     if (!(pl >= 0.2 && pl <= 10)) return "Payload must be 0.2–10 kg.";
     const holdM = hold.trim() ? fromUserAlt(Number(hold), units) : undefined;
-    if (holdM !== undefined && !(holdM >= 1000 && holdM <= 30000)) return "Hold altitude out of range.";
     return {
       lat: point[0],
       lon: point[1],

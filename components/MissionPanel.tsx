@@ -318,8 +318,9 @@ function CommandDesk({
   const [aggr, setAggr] = useState(false);
   const [soundings, setSoundings] = useState<string>(d.state.auto?.soundings == null ? "auto" : String(d.state.auto.soundings));
   const [drop, setDrop] = useState("50");
-  const [holdAlt, setHoldAlt] = useState(String(Math.round(toUserAlt(d.state.hold?.target ?? d.state.alt, units) / 100) * 100));
-  const [band, setBand] = useState(String(Math.round(toUserAlt(d.state.hold?.band ?? 300, units))));
+  // Empty until the operator types: a hold is never sent with a pre-filled altitude.
+  const [holdAlt, setHoldAlt] = useState("");
+  const [band, setBand] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const landed = d.state.status === "landed";
@@ -351,7 +352,7 @@ function CommandDesk({
   }
 
   const num = (s: string, lo: number, hi: number, what: string) => {
-    const n = Number(s);
+    const n = s.trim() === "" ? NaN : Number(s.replace(/,/g, ""));
     if (!Number.isFinite(n)) {
       setMsg({ ok: false, text: `${what}: enter a number` });
       return null;
@@ -417,20 +418,21 @@ function CommandDesk({
       <div className="grid3" style={{ marginBottom: 6 }}>
         <div className="field">
           <span className="k">Hold {altUnit(units)}</span>
-          <input className="in" value={holdAlt} onChange={(e) => setHoldAlt(e.target.value)} />
+          <input className="in" value={holdAlt} onChange={(e) => setHoldAlt(e.target.value)} placeholder={`now ${Math.round(toUserAlt(d.state.alt, units) / 100) * 100}`} />
         </div>
         <div className="field">
           <span className="k">± band</span>
-          <input className="in" value={band} onChange={(e) => setBand(e.target.value)} />
+          <input className="in" value={band} onChange={(e) => setBand(e.target.value)} placeholder={`${Math.round(toUserAlt(300, units))} default`} />
         </div>
         <div className="field">
           <span className="k">&nbsp;</span>
           <button
             className="btn primary"
-            disabled={busy || landed}
+            disabled={busy || landed || holdAlt.trim() === ""}
+            title={holdAlt.trim() === "" ? "Enter a hold altitude first" : undefined}
             onClick={() => {
               const a = num(holdAlt, 0, 140000, "Hold altitude");
-              const b = num(band, 1, 10000, "Band");
+              const b = band.trim() === "" ? toUserAlt(300, units) : num(band, 1, 10000, "Band");
               if (a != null && b) send({ type: "hold", altitude: Math.round(fromUserAlt(a, units)), band: Math.round(fromUserAlt(b, units)), aggressive: aggr }, aggr ? "Manoeuvre" : "Hold");
             }}
           >
