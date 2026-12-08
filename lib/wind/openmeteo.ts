@@ -2,6 +2,20 @@ import { GLOBAL_MODELS, LEVELS, modelsFor, PRED_LEVELS, predChainFor, PREDICTION
 
 const WX_LEVELS = LEVELS.filter((l) => l >= 200); // where cloud and precipitation happen
 import type { WindNode } from "./types";
+import { lambertIndexer } from "../wx/grib";
+import { HRRR_GRID } from "../wx/models";
+
+const hrrrIndex = lambertIndexer(HRRR_GRID);
+/** Inside HRRR's actual (Lambert conformal) grid, a few cells in from the edge. */
+function inHrrr(lat: number, lon: number) {
+  const [i, j] = hrrrIndex(lat, lon);
+  const m = 10;
+  return i >= m && j >= m && i <= HRRR_GRID.nx - 1 - m && j <= HRRR_GRID.ny - 1 - m;
+}
+/** Forecast chain at a node: the rectangle test in models.ts, refined by HRRR's real grid outline. */
+function chainAt(lat: number, lon: number) {
+  return predChainFor(lat, lon).filter((m) => m.id !== "ncep_hrrr_conus" || inHrrr(lat, lon));
+}
 
 const KEY = process.env.OPEN_METEO_API_KEY;
 const BASE = KEY ? "https://customer-api.open-meteo.com" : "https://api.open-meteo.com";
@@ -69,7 +83,7 @@ export async function fetchNodes(keys: string[]): Promise<WindNode[]> {
   const groups = new Map<string, { models: ModelDef[]; keys: string[] }>();
   for (const key of keys) {
     const { kind, lat, lon } = parseKey(key);
-    const models = kind === "truth" ? modelsFor(lat, lon) : predChainFor(lat, lon);
+    const models = kind === "truth" ? modelsFor(lat, lon) : chainAt(lat, lon);
     const sig = `${kind}|${models.map((m) => m.id).join(",")}`;
     if (!groups.has(sig)) groups.set(sig, { models, keys: [] });
     groups.get(sig)!.keys.push(key);
@@ -285,7 +299,14 @@ async function fetchChainBatch(kind: NodeKind, pts: { lat: number; lon: number }
       "precipitation",
       "cape",
     ];
-    per.push({ locs: await getLocations(buildUrl(pts, [m], vars, kind), w(vars.length)) });
+    try {
+      per.push({ locs: await getLocations(buildUrl(pts, [m], vars, kind), w(vars.length)) });
+    } catch (e) {
+      // A higher-priority model that refuses these points (e.g. "no data for this location") is skipped;
+      // the global model at the end of the chain must succeed.
+      if (m === models[models.length - 1] || e instanceof RateLimited) throw e;
+      console.warn(`forecast chain: ${m.id} skipped for ${pts.length} nodes: ${(e as Error).message.slice(0, 100)}`);
+    }
   }
   const now = Date.now();
   const base = per[per.length - 1].locs; // the global model sets the time axis
