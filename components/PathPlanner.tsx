@@ -556,11 +556,14 @@ export default function PathPlanner(p: Props) {
             setScrubT(Math.max(now, Number(e.target.value)));
           }}
         />
-        <span className="k" style={{ textTransform: "none", minWidth: 150 }}>
+        {/* Fixed-width slots: text changing while scrubbing (time, model/valid time) must not resize the slider. */}
+        <span className="k scrub-time" style={{ textTransform: "none" }}>
           {scrubT != null ? `T+${((scrubT - now) / H).toFixed(1)}h · ${new Date(scrubT).toISOString().slice(5, 16).replace("T", " ")}Z` : "scrub to see positions on the map"}
         </span>
-        {scrubT != null && <button className="btn ghost" onClick={() => { setPlaying(false); setScrubT(null); }}>clear</button>}
-        {(p.modelPrecip || p.modelCloud) && p.precipInfo && <span className="k" style={{ textTransform: "none", color: "#9fd3a9" }}>{p.precipInfo}</span>}
+        <button className="btn ghost" style={{ visibility: scrubT != null ? "visible" : "hidden" }} onClick={() => { setPlaying(false); setScrubT(null); }}>clear</button>
+        {(p.modelPrecip || p.modelCloud) && (
+          <span className="k scrub-info" style={{ textTransform: "none", color: "#9fd3a9" }} title={p.precipInfo ?? undefined}>{p.precipInfo ?? ""}</span>
+        )}
       </div>
 
       <div className="planner-foot">

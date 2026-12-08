@@ -109,7 +109,9 @@ table.wind th:first-child, table.wind td:first-child { text-align: left; }
 .seg button:disabled { opacity: 0.4; cursor: default; }
 /* Planner time scrubber */
 .scrub { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line2); }
-.scrub input[type="range"] { flex: 1; accent-color: #e9a23b; }
+.scrub input[type="range"] { flex: 1; min-width: 0; accent-color: #e9a23b; }
+.scrub-time { flex: none; width: 205px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.scrub-info { flex: none; width: 330px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Mission Control (broadcast view) */
 .mc-loc { margin: 2px 0 12px; }
@@ -170,6 +172,8 @@ button.tile:hover { border-color: #4a6178; background: #13202f; }
   .planner-foot { display: none; }
   .scrub { padding: 8px 4px; flex-wrap: wrap; }
   .scrub input[type="range"] { min-width: 100%; order: -1; height: 28px; }
+  .scrub-time { width: auto; flex: 1; }
+  .scrub-info { width: 100%; }
 
   .drawer { width: 100vw; flex-direction: column; }
   .drawer-nav { width: 100%; border-right: 0; border-bottom: 1px solid var(--line); flex-direction: row; flex-wrap: wrap; align-items: center; gap: 2px; padding: calc(10px + env(safe-area-inset-top)) 10px 8px; }
