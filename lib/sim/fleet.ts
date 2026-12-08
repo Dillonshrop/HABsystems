@@ -370,7 +370,8 @@ export async function tick(now = Date.now()) {
   const store = getStore();
   if (!(await store.tryLock("tick", 55_000))) return { skipped: true };
   try {
-    const deadline = Date.now() + 40_000;
+    const started = Date.now();
+    const deadline = started + 35_000;
     const target = Math.floor(now / MIN) * MIN;
     const goal = (b: BalloonRecord) => (b.params.latex ? target + RADIOSONDE_LEAD : target);
     const balloons = (await store.getBalloons({ active: true })).filter((b) => b.state.t < goal(b));
@@ -378,12 +379,15 @@ export async function tick(now = Date.now()) {
     const field = sharedField();
     const track: TrackPoint[] = [];
     for (const b of balloons) track.push(...(await advanceBalloon(b, goal(b), field, cmds, deadline)));
-    // Fresh GFS forecast from every new packet, so the predicted track moves with the balloon.
-    const predicted = await repredict(balloons, field, cmds, deadline + 10_000);
+    // Save the flight first: a slow forecast (cold wind cache after a deploy) must never cost the packets.
     await store.saveBalloons(balloons);
     await store.addTrack(track);
     await store.updateCommands(cmds.filter((c) => c.status !== "queued"));
     await store.setMeta("last_tick", Date.now());
+    // Fresh GFS forecast from every new packet, so the predicted track moves with the balloon. Hard stop
+    // well inside the 60 s function limit; a balloon whose forecast didn't finish keeps its previous one.
+    const predicted = await repredict(balloons, field, cmds, started + 48_000);
+    await store.saveBalloons(balloons);
     return { skipped: false, advanced: balloons.length, predicted, points: track.length, nodesFetched: field.fetchedCount };
   } finally {
     await store.unlock("tick");
@@ -517,6 +521,7 @@ async function predict(
   gfsRun: number | null,
   withSuggestions: boolean | "never",
   pathOnly = false, // planner live preview: skip the floor/wind profiles (terrain lookups along the path)
+  deadline = Infinity, // give up (keeping the previous prediction) past this time
 ): Promise<Prediction> {
   const model = PREDICTION_MODEL.id;
   // Forecast nodes are refetched every other ECMWF run (12 h): halves Open-Meteo usage for a few hours' staleness.
@@ -532,7 +537,9 @@ async function predict(
   let colAt = -Infinity;
   let lastOut = s.t;
   let w: StepWx | null = null;
+  let steps = 0;
   while (s.t < end && s.status !== "landed") {
+    if (++steps % 200 === 0 && Date.now() > deadline) throw new Error("out of time (keeping the previous prediction)");
     while (queued.length && queued[0].deliverAt <= s.t) applyCommand(s, queued.shift()!.command);
     const vertical = inTransit(s);
     const refresh = vertical ? 2 * MIN : 10 * MIN;
@@ -559,7 +566,9 @@ async function predict(
   const stale = !prev?.suggestions || Date.now() - (prev.suggestionsAt ?? 0) > SUGGEST_EVERY_MS || prev.horizonH !== horizonH;
   let suggestions = prev?.suggestions ?? [];
   let suggestionsAt = prev?.suggestionsAt ?? 0;
-  if (rec.state.status !== "landed" && !rec.params.latex && withSuggestions !== "never" && (withSuggestions || stale)) {
+  // Suggested flights are the expensive part (many tracks, many wind cells): only with time to spare.
+  const roomForSuggestions = Date.now() < deadline - 15_000;
+  if (rec.state.status !== "landed" && !rec.params.latex && withSuggestions !== "never" && (withSuggestions || stale) && roomForSuggestions) {
     try {
       suggestions = await suggest(rec, field, end, model, opts);
       suggestionsAt = Date.now();
@@ -587,7 +596,7 @@ async function repredict(
     if (r.state.status === "landed") continue;
     if (Date.now() > deadline) break;
     try {
-      r.prediction = await predict(r, field, queued, runs[PRED_RUN_MODEL] ?? null, withSuggestions);
+      r.prediction = await predict(r, field, queued, runs[PRED_RUN_MODEL] ?? null, withSuggestions, false, deadline);
       n++;
     } catch (e) {
       console.error(`prediction failed for ${r.id}:`, (e as Error).message);
@@ -643,8 +652,11 @@ export async function catchUp() {
   const now = Date.now();
   const lastTick = (await store.getMeta<number>("last_tick")) ?? 0;
   const lastWx = (await store.getMeta<number>("last_weather")) ?? 0;
-  if (Math.floor(now / MIN) > Math.floor(lastTick / MIN)) await tick(now); // a minute boundary has passed
-  if (now - lastWx > 16 * MIN) await refreshWeather();
+  // With the platform scheduler (production) this is only a fallback for a stalled cron, so a page load never
+  // waits on a full tick; without it (local dev) it is the scheduler.
+  const scheduled = Boolean(process.env.CRON_SECRET);
+  if (now - lastTick > (scheduled ? 3 * MIN : 0) && Math.floor(now / MIN) > Math.floor(lastTick / MIN)) await tick(now);
+  if (now - lastWx > (scheduled ? 35 : 16) * MIN) await refreshWeather();
 }
 
 // ---------------------------------------------------------------- launch + commands
