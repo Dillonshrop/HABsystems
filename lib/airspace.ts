@@ -54,7 +54,10 @@ async function json(url: string, ms = 20000) {
 }
 
 async function sua(): Promise<Area[]> {
-  const j = (await json(SUA_URL, 30000)) as { features: { properties: Record<string, unknown>; geometry: Geo | null }[] };
+  type R = { features?: { properties: Record<string, unknown>; geometry: Geo | null }[]; error?: { message?: string; code?: number } };
+  let j = (await json(SUA_URL, 30000)) as R;
+  if (!j.features) j = (await json(SUA_URL + "&v=2", 30000)) as R; // ArcGIS occasionally answers with a transient error
+  if (!j.features) throw new Error(`ArcGIS ${j.error?.code ?? ""} ${j.error?.message ?? JSON.stringify(j).slice(0, 160)}`);
   return j.features
     .map((f, i): Area => {
       const p = f.properties;
