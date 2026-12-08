@@ -90,3 +90,56 @@ ${track.map((p) => `        <gx:coord>${p.lon.toFixed(5)} ${p.lat.toFixed(5)} ${
 </kml>
 `;
 }
+
+/** Whole fleet: a folder per balloon with its position, flown path and GFS forecast. */
+export function fleetKml(recs: BalloonRecord[], tracks: TrackPoint[]): string {
+  const byId = new Map<string, TrackPoint[]>();
+  for (const p of tracks) {
+    if (!byId.has(p.balloonId)) byId.set(p.balloonId, []);
+    byId.get(p.balloonId)!.push(p);
+  }
+  const folders = recs.map((rec) => {
+    const s = rec.state;
+    const pk = rec.lastPacket;
+    const flown = unwrapped([...(byId.get(rec.id) ?? []), { balloonId: rec.id, t: s.t, lat: s.lat, lon: s.lon, alt: s.alt, vz: s.vz, coarse: true }]);
+    const fc = s.status === "landed" ? [] : (rec.prediction?.path ?? []).map(([t, lat, lon, alt]) => ({ balloonId: rec.id, t, lat, lon, alt, vz: 0, coarse: true }));
+    const desc = [
+      `Status: ${s.status}`,
+      `Altitude: ${Math.round(s.alt).toLocaleString("en-US")} m`,
+      `Vertical: ${s.vz.toFixed(1)} m/s`,
+      pk ? `Ballast: ${Math.round(pk.ballast * 1000)} g (${pk.ballastPct.toFixed(0)}%)` : "",
+      pk ? `Packet: ${iso(pk.t)}` : "",
+    ]
+      .filter(Boolean)
+      .join("<br/>");
+    const line = (pts: TrackPoint[], style: string, name: string) =>
+      pts.length < 2
+        ? ""
+        : `
+      <Placemark><name>${name}</name><styleUrl>#${style}</styleUrl>
+        <LineString><tessellate>1</tessellate><altitudeMode>absolute</altitudeMode><coordinates>${unwrapped(pts).map(coord).join(" ")}</coordinates></LineString>
+      </Placemark>`;
+    return `
+    <Folder>
+      <name>${esc(rec.id)}</name>
+      <Placemark>
+        <name>${esc(rec.id)}</name>
+        <styleUrl>#${s.status === "landed" ? "landed" : "balloon"}</styleUrl>
+        <description><![CDATA[${desc}]]></description>
+        <Point><altitudeMode>absolute</altitudeMode><coordinates>${coord(flown[flown.length - 1])}</coordinates></Point>
+      </Placemark>${line(flown, s.status === "landed" ? "flownLanded" : "flown", "Flown path")}${line(fc, "forecast", "GFS forecast")}
+    </Folder>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>HAB fleet · ${iso(Date.now())}</name>
+    <Style id="balloon"><IconStyle><color>ff3bd2e9</color><scale>0.9</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle><LabelStyle><scale>0.8</scale></LabelStyle></Style>
+    <Style id="landed"><IconStyle><color>ffa18f7d</color><scale>0.7</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle><LabelStyle><scale>0.7</scale></LabelStyle></Style>
+    <Style id="flown"><LineStyle><color>ff3bd2e9</color><width>2.5</width></LineStyle></Style>
+    <Style id="flownLanded"><LineStyle><color>ffa18f7d</color><width>2</width></LineStyle></Style>
+    <Style id="forecast"><LineStyle><color>b4ffffff</color><width>1.5</width></LineStyle></Style>${folders.join("")}
+  </Document>
+</kml>
+`;
+}

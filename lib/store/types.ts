@@ -27,6 +27,20 @@ export interface Packet {
   models: string[]; // models in the median at this position
   hold: { target: number; band: number } | null;
   ventRemaining: number;
+  // envelope + weather
+  superpressure?: number; // Pa
+  ice?: number; // kg
+  water?: number; // kg
+  precip?: number; // mm/h at the balloon
+  precipSurface?: number; // mm/h under the balloon (max of GFS and live radar)
+  radarDbz?: number | null;
+  inCloud?: boolean;
+  icing?: number; // 0–3
+  cloudTop?: number; // m
+  rh?: number; // %
+  floor?: number; // m, safe floor in use
+  mode?: "auto" | "plan" | "maneuver" | "hold" | "free" | "terminated" | "landed";
+  nextSounding?: number | null; // ms, synoptic time of the next planned dip
 }
 
 export interface Power {
@@ -37,21 +51,41 @@ export interface Power {
 /** [t ms, lat, lon, alt m] */
 export type PathPoint = [number, number, number, number];
 
+/** [t ms, alt m] */
+export type AltPoint = [number, number];
+
+/** A suggested flight: an altitude schedule (cruise + sounding dips) and where GFS winds would take it. */
+export interface Suggestion {
+  id: string;
+  cruise: number; // m
+  soundings: number; // dips within the horizon
+  profile: AltPoint[]; // the plan the autopilot would follow
+  path: PathPoint[];
+}
+
 export interface Prediction {
   computedAt: number;
   model: string;
   modelRun: number | null;
-  path: PathPoint[]; // full-physics GFS forecast with queued commands + hold
-  spaghetti: { alt: number; path: PathPoint[] }[]; // GFS trajectories if held at fixed altitudes
+  horizonH: number;
+  path: PathPoint[]; // full-physics GFS forecast with the current plan, autopilot and queued commands
+  floor: AltPoint[]; // auto safe floor along the forecast path (hourly)
+  suggestions: Suggestion[];
+  suggestionsAt: number;
+  spaghetti?: { alt: number; path: PathPoint[] }[]; // legacy
 }
 
-/** [alt m, T K, u, v, P Pa] */
-export type SoundingSample = [number, number, number, number, number];
+/** [alt m, T K, u, v, P Pa, RH %] */
+export type SoundingSample = [number, number, number, number, number, number?];
 
 export interface Sounding {
   kind: "ascent" | "descent";
   start: number;
+  end?: number;
+  lat?: number;
+  lon?: number;
   samples: SoundingSample[];
+  fill?: SoundingSample[]; // model levels below the lowest measured point (GFS), for the parcel
 }
 
 export interface BalloonRecord {
@@ -65,6 +99,8 @@ export interface BalloonRecord {
   prediction: Prediction | null;
   soundings: Sounding[];
   updatedAt: number;
+  horizonH?: number; // prediction horizon, h
+  floorOverride?: AltPoint[] | null; // operator-set safe floor (overrides the auto floor)
 }
 
 export interface TrackPoint {

@@ -42,25 +42,31 @@ export interface EnvColumn {
   T: number[]; // K
   u: number[]; // m/s, eastward
   v: number[]; // m/s, northward
+  rh?: number[]; // %, relative humidity (over water)
+  cloud?: number[]; // % cloud cover at the level
+  precip?: number; // mm/h, surface precipitation rate
+  cape?: number; // J/kg
 }
 
 export interface Env extends AtmState {
   u: number;
   v: number;
+  rh: number; // % (NaN when the column has no humidity)
+  cloud: number; // %
 }
 
 /** Atmosphere + wind at height z, interpolated from a column; hydrostatic extrapolation outside it. */
 export function envAt(col: EnvColumn | null, z: number): Env {
   if (!col || col.z.length < 2) {
     const s = standardAtmosphere(z);
-    return { ...s, u: 0, v: 0 };
+    return { ...s, u: 0, v: 0, rh: NaN, cloud: 0 };
   }
   const n = col.z.length;
   if (z <= col.z[0]) {
     // below lowest level: standard lapse rate down from the lowest level
     const T = col.T[0] + 0.0065 * (col.z[0] - z);
     const P = col.P[0] * Math.pow(T / col.T[0], G0 / (R_AIR * 0.0065));
-    return { T, P, rho: P / (R_AIR * T), u: col.u[0], v: col.v[0] };
+    return { T, P, rho: P / (R_AIR * T), u: col.u[0], v: col.v[0], rh: col.rh?.[0] ?? NaN, cloud: col.cloud?.[0] ?? 0 };
   }
   if (z >= col.z[n - 1]) {
     // above the top level: blend toward the standard-atmosphere temperature, isothermal-step pressure
@@ -68,7 +74,7 @@ export function envAt(col: EnvColumn | null, z: number): Env {
     const Tstd = standardAtmosphere(z).T;
     const T = 0.5 * (Ttop + Tstd);
     const P = col.P[n - 1] * Math.exp((-G0 * (z - col.z[n - 1])) / (R_AIR * 0.5 * (Ttop + T)));
-    return { T, P, rho: P / (R_AIR * T), u: col.u[n - 1], v: col.v[n - 1] };
+    return { T, P, rho: P / (R_AIR * T), u: col.u[n - 1], v: col.v[n - 1], rh: col.rh?.[n - 1] ?? NaN, cloud: 0 };
   }
   let lo = 0;
   let hi = n - 1;
@@ -86,5 +92,7 @@ export function envAt(col: EnvColumn | null, z: number): Env {
     rho: P / (R_AIR * T),
     u: col.u[lo] + f * (col.u[hi] - col.u[lo]),
     v: col.v[lo] + f * (col.v[hi] - col.v[lo]),
+    rh: col.rh ? col.rh[lo] + f * (col.rh[hi] - col.rh[lo]) : NaN,
+    cloud: col.cloud ? col.cloud[lo] + f * (col.cloud[hi] - col.cloud[lo]) : 0,
   };
 }

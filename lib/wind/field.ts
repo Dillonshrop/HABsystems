@@ -1,9 +1,9 @@
 import type { EnvColumn } from "../sim/atmosphere";
 import { getStore } from "../store";
-import { fetchNodes, GRID, nodeKey } from "./openmeteo";
+import { fetchNodes, GRID, nodeKey, RateLimited } from "./openmeteo";
 import type { WindNode } from "./types";
 
-export type Kind = "truth" | "pred";
+export type Kind = "truth" | "pred" | "sugg";
 
 function median(xs: number[]) {
   const a = [...xs].sort((p, q) => p - q);
@@ -45,14 +45,28 @@ function lerpT(arr: (number | null)[][], i: number, f: number, li: number): numb
   return a + f * (b - a);
 }
 
-/** "median" = per-level median of every model at the node; otherwise a single model id. */
-export type Blend = "median" | string;
+/**
+ * "median" = per-level median of every model at the node; a model id = that model alone;
+ * a list of ids = median of just those models (falls back to all models if none are present).
+ */
+export type Blend = "median" | string | string[];
 
 interface LevelVals {
   z: number | null;
   T: number | null;
   u: number | null;
   v: number | null;
+  rh: number | null;
+  cloud: number | null;
+}
+
+function lerp1(arr: (number | null)[] | undefined, i: number, f: number): number | null {
+  if (!arr) return null;
+  const a = arr[i];
+  const b = arr[i + 1];
+  if (a == null) return b ?? null;
+  if (f === 0 || b == null) return a;
+  return a + f * (b - a);
 }
 
 function nodeLevels(node: WindNode, tSec: number, blend: Blend): LevelVals[] {
@@ -60,12 +74,19 @@ function nodeLevels(node: WindNode, tSec: number, blend: Blend): LevelVals[] {
   return node.levels.map((_, li) => {
     const z = lerpT(node.gph, i, f, li);
     const T = lerpT(node.temp, i, f, li);
+    const rh = node.rh ? lerpT(node.rh, i, f, li) : null;
+    const cloud = node.cloud ? lerpT(node.cloud, i, f, li) : null;
     let u: number | null = null;
     let v: number | null = null;
-    if (blend === "median") {
+    if (blend === "median" || Array.isArray(blend)) {
       const us: number[] = [];
       const vs: number[] = [];
-      for (const m of Object.values(node.models)) {
+      let pool = Object.entries(node.models);
+      if (Array.isArray(blend)) {
+        const sub = pool.filter(([id]) => blend.includes(id));
+        if (sub.length) pool = sub;
+      }
+      for (const [, m] of pool) {
         const mu = lerpT(m.u, i, f, li);
         const mv = lerpT(m.v, i, f, li);
         if (mu != null && mv != null) {
@@ -84,7 +105,7 @@ function nodeLevels(node: WindNode, tSec: number, blend: Blend): LevelVals[] {
         v = lerpT(m.v, i, f, li);
       }
     }
-    return { z, T, u, v };
+    return { z, T, u, v, rh, cloud };
   });
 }
 
@@ -115,7 +136,16 @@ export class WindField {
     }
     need = need.filter((k) => stale(this.nodes.get(k)));
     if (!need.length) return;
-    const fresh = await fetchNodes(need);
+    // Missing nodes first; stale-but-present ones can wait if the request budget runs out.
+    need.sort((a, b) => Number(this.nodes.has(a)) - Number(this.nodes.has(b)));
+    let fresh: WindNode[] = [];
+    try {
+      fresh = await fetchNodes(need);
+    } catch (e) {
+      if (!(e instanceof RateLimited)) throw e;
+      if (need.some((k) => !this.nodes.has(k))) console.warn(`wind: ${(e as Error).message}`);
+      return;
+    }
     this.fetchedCount += fresh.length;
     for (const n of fresh) this.nodes.set(n.key, n);
     await getStore().saveNodes(fresh);
@@ -140,13 +170,15 @@ export class WindField {
     const w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
     const per = nodes.map((n) => nodeLevels(n!, tMs / 1000, blend));
     const levels = nodes[0]!.levels;
-    const col: EnvColumn = { z: [], P: [], T: [], u: [], v: [] };
+    const col: EnvColumn = { z: [], P: [], T: [], u: [], v: [], rh: [], cloud: [] };
     for (let li = 0; li < levels.length; li++) {
       let sw = 0;
       let z = 0;
       let T = 0;
       let u = 0;
       let v = 0;
+      let rh = 0;
+      let cl = 0;
       for (let c = 0; c < 4; c++) {
         const L = per[c][li];
         if (L.z == null || L.T == null || L.u == null || L.v == null) continue;
@@ -155,6 +187,8 @@ export class WindField {
         T += w[c] * L.T;
         u += w[c] * L.u;
         v += w[c] * L.v;
+        rh += w[c] * (L.rh ?? 0);
+        cl += w[c] * (L.cloud ?? 0);
       }
       if (sw < 1e-6) continue;
       const zz = z / sw;
@@ -164,8 +198,22 @@ export class WindField {
       col.T.push(T / sw);
       col.u.push(u / sw);
       col.v.push(v / sw);
+      col.rh!.push(rh / sw);
+      col.cloud!.push(cl / sw);
     }
-    return col.z.length >= 2 ? col : null;
+    if (col.z.length < 2) return null;
+    // Surface fields: bilinear in space, linear in time.
+    let pr = 0;
+    let cp = 0;
+    for (let c = 0; c < 4; c++) {
+      const n = nodes[c]!;
+      const { i, f } = timeIndex(n, tMs / 1000);
+      pr += w[c] * (lerp1(n.precip, i, f) ?? 0);
+      cp += w[c] * (lerp1(n.cape, i, f) ?? 0);
+    }
+    col.precip = pr;
+    col.cape = cp;
+    return col;
   }
 
   /** Models available at the truth nodes around a point. */

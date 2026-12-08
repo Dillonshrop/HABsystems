@@ -5,8 +5,10 @@ import { useEffect, useRef } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import { unwrap } from "@/lib/ui/format";
 
-const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas";
+const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
+const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
 const YELLOW = "#e9d23b";
+const GEO_IR = ["GOES-East_ABI_Band13_Clean_Infrared", "GOES-West_ABI_Band13_Clean_Infrared", "Himawari_AHI_Band13_Clean_Infrared"];
 
 /** Altitude → color for spaghetti trajectories (low = blue, high = magenta). */
 function altColor(alt: number) {
@@ -25,27 +27,39 @@ interface Props {
   launchPoint: [number, number] | null;
   onPickLaunch: (p: [number, number]) => void;
   showSpaghetti: boolean;
+  selectedSuggestion: string | null;
+  onPickSuggestion: (id: string | null) => void;
+  mapStyle: "dark" | "hybrid";
+  radar: boolean;
+  clouds: boolean;
+  bottomInset: number;
+  leftInset: number;
 }
 
-export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect, launchMode, launchPoint, onPickLaunch, showSpaghetti }: Props) {
+export default function FleetMap(props: Props) {
+  const { fleet, selected, detail, onSelect, onDeselect, launchMode, launchPoint, onPickLaunch, showSpaghetti, selectedSuggestion, mapStyle, radar, clouds } = props;
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const fleetLayer = useRef<L.LayerGroup | null>(null);
   const selLayer = useRef<L.LayerGroup | null>(null);
   const launchLayer = useRef<L.LayerGroup | null>(null);
-  const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode });
-  cb.current = { onSelect, onDeselect, onPickLaunch, launchMode };
+  const baseLayer = useRef<L.LayerGroup | null>(null);
+  const radarLayer = useRef<L.TileLayer | null>(null);
+  const cloudLayer = useRef<L.LayerGroup | null>(null);
+  const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion });
+  cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion };
   const centered = useRef<string | null>(null);
 
   useEffect(() => {
     if (!el.current || map.current) return;
     const m = L.map(el.current, { zoomControl: false, worldCopyJump: true, minZoom: 2, maxZoom: 16 }).setView([30, -30], 3);
     L.control.zoom({ position: "topright" }).addTo(m);
-    L.tileLayer(`${ESRI}/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, {
-      maxZoom: 16,
-      attribution: "Esri, HERE, Garmin, FAO, NOAA, USGS, © OpenStreetMap contributors",
-    }).addTo(m);
-    L.tileLayer(`${ESRI}/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 16 }).addTo(m);
+    // Panes: basemap (tinted when dark) < weather overlays < labels < vectors.
+    m.createPane("base").style.zIndex = "200";
+    m.createPane("wx").style.zIndex = "300";
+    m.createPane("labels").style.zIndex = "350";
+    m.getPane("labels")!.style.pointerEvents = "none";
+    baseLayer.current = L.layerGroup().addTo(m);
     fleetLayer.current = L.layerGroup().addTo(m);
     selLayer.current = L.layerGroup().addTo(m);
     launchLayer.current = L.layerGroup().addTo(m);
@@ -64,6 +78,91 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
   useEffect(() => {
     if (el.current) el.current.style.cursor = launchMode ? "crosshair" : "";
   }, [launchMode]);
+
+  // Basemap: Esri dark gray canvas (navy-tinted) or Esri World Imagery with boundary/place labels.
+  useEffect(() => {
+    const g = baseLayer.current;
+    if (!g) return;
+    g.clearLayers();
+    el.current?.classList.toggle("map-dark", mapStyle === "dark");
+    if (mapStyle === "dark") {
+      L.tileLayer(`${ESRI}/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, {
+        pane: "base",
+        maxZoom: 16,
+        attribution: "Esri, HERE, Garmin, FAO, NOAA, USGS, © OpenStreetMap contributors",
+      }).addTo(g);
+      L.tileLayer(`${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, { pane: "labels", maxZoom: 16 }).addTo(g);
+    } else {
+      L.tileLayer(`${ESRI}/World_Imagery/MapServer/tile/{z}/{y}/{x}`, {
+        pane: "base",
+        maxZoom: 18,
+        attribution: "Esri, Maxar, Earthstar Geographics, USDA, USGS, AeroGRID, IGN, GIS user community",
+      }).addTo(g);
+      L.tileLayer(`${ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, { pane: "labels", maxZoom: 18 }).addTo(g);
+    }
+  }, [mapStyle]);
+
+  // RainViewer radar mosaic: newest frame, refreshed every 5 minutes.
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      try {
+        const j = await (await fetch("https://api.rainviewer.com/public/weather-maps.json", { cache: "no-store" })).json();
+        const f = j.radar?.past?.at(-1);
+        if (alive && f) {
+          const url = `${j.host}${f.path}/256/{z}/{x}/{y}/2/1_1.png`;
+          if (radarLayer.current) radarLayer.current.setUrl(url);
+          else radarLayer.current = L.tileLayer(url, { pane: "wx", opacity: 0.75, maxNativeZoom: 7, maxZoom: 18, attribution: "Radar © RainViewer" }).addTo(m);
+        }
+      } catch {
+        /* radar is optional */
+      }
+      if (alive) timer = setTimeout(load, 5 * 60_000);
+    };
+    if (radar) load();
+    else if (radarLayer.current) {
+      radarLayer.current.remove();
+      radarLayer.current = null;
+    }
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [radar]);
+
+  // Infrared cloud imagery: GOES-East/West and Himawari (NASA GIBS), Meteosat (EUMETSAT WMS).
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    cloudLayer.current?.remove();
+    cloudLayer.current = null;
+    if (!clouds) return;
+    const g = L.layerGroup();
+    for (const layer of GEO_IR) {
+      L.tileLayer(`${GIBS}/${layer}/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png`, {
+        pane: "wx",
+        opacity: 0.55,
+        maxNativeZoom: 6,
+        maxZoom: 18,
+        attribution: "Imagery NASA GIBS / NOAA / JMA",
+      }).addTo(g);
+    }
+    L.tileLayer
+      .wms("https://view.eumetsat.int/geoserver/wms", {
+        layers: "msg_fes:ir108",
+        format: "image/png",
+        transparent: true,
+        pane: "wx",
+        opacity: 0.55,
+        attribution: "EUMETSAT",
+      } as L.WMSOptions)
+      .addTo(g);
+    g.addTo(m);
+    cloudLayer.current = g;
+  }, [clouds]);
 
   // Fleet: flown tracks and markers. Forecasts are drawn for the selected balloon only (below).
   useEffect(() => {
@@ -111,15 +210,20 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
     const endLon = tr.at(-1)?.[1] ?? detail.state.lon;
     const shiftFor = (pts: [number, number][]) => (pts.length ? endLon - pts[0][1] : 0);
     L.polyline(tr, { color: YELLOW, weight: 2.5, interactive: false }).addTo(g);
-    for (const sp of showSpaghetti ? (detail.prediction?.spaghetti ?? []) : []) {
-      const pts = unwrap(sp.path.map((p) => [p[1], p[2]] as [number, number]));
+    // Suggested flights (cruise + sounding dips on GFS): click one to pick it for the planner.
+    for (const sg of showSpaghetti ? (detail.prediction?.suggestions ?? []) : []) {
+      const pts = unwrap(sg.path.map((p) => [p[1], p[2]] as [number, number]));
       const sh = shiftFor(pts);
       const shifted = pts.map(([a, b]) => [a, b + sh] as [number, number]);
-      L.polyline(shifted, { color: altColor(sp.alt), weight: 1.2, opacity: 0.8, interactive: false }).addTo(g);
+      const on = sg.id === selectedSuggestion;
+      L.polyline(shifted, { color: altColor(sg.cruise), weight: on ? 3 : 1.2, opacity: on ? 1 : selectedSuggestion ? 0.3 : 0.75, bubblingMouseEvents: false })
+        .on("click", () => cb.current.onPickSuggestion(on ? null : sg.id))
+        .bindTooltip(`${(sg.cruise / 1000).toFixed(0)} km cruise · ${sg.soundings} soundings`, { sticky: true, className: "fc-tip" })
+        .addTo(g);
       const last = shifted.at(-1);
       if (last) {
         L.marker(last, {
-          icon: L.divIcon({ className: "", html: `<span class="spag-lbl">${(sp.alt / 1000).toFixed(1)} km</span>`, iconAnchor: [-4, 6] }),
+          icon: L.divIcon({ className: "", html: `<span class="spag-lbl"${on ? ' style="color:#7dff9a"' : ""}>${(sg.cruise / 1000).toFixed(0)} km</span>`, iconAnchor: [-4, 6] }),
           interactive: false,
         }).addTo(g);
       }
@@ -143,7 +247,7 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
       };
       for (let i = 1; i < fp.length; i++) {
         const rate = Math.abs(fp[i][3] - fp[i - 1][3]) / Math.max(1, (fp[i][0] - fp[i - 1][0]) / 1000);
-        const vertical = rate > 0.5;
+        const vertical = rate > 0.25;
         if (segVertical !== null && vertical !== segVertical) {
           flush();
           seg = [ll[i - 1]];
@@ -164,9 +268,12 @@ export default function FleetMap({ fleet, selected, detail, onSelect, onDeselect
 
     if (centered.current !== detail.id && map.current) {
       centered.current = detail.id;
-      map.current.panTo([detail.state.lat, endLon]);
+      // Centre in the part of the map not covered by the side panel / planner sheet.
+      const m = map.current;
+      const pt = m.project([detail.state.lat, endLon]).subtract([props.leftInset / 2, -props.bottomInset / 2]);
+      m.panTo(m.unproject(pt));
     }
-  }, [detail, selected, showSpaghetti]);
+  }, [detail, selected, showSpaghetti, selectedSuggestion]);
 
   useEffect(() => {
     if (!selected) centered.current = null;

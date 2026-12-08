@@ -8,7 +8,7 @@ export interface ModelSeries {
 
 export interface WindNode {
   key: string; // `${kind}:${res}:${lat}:${lon}`
-  kind: "truth" | "pred";
+  kind: "truth" | "pred" | "sugg";
   lat: number;
   lon: number;
   fetchedAt: number; // ms
@@ -16,5 +16,9 @@ export interface WindNode {
   levels: number[]; // hPa
   gph: (number | null)[][]; // geopotential height (m), from GFS
   temp: (number | null)[][]; // K, from GFS
+  rh?: (number | null)[][]; // %, from GFS
+  cloud?: (number | null)[][]; // % cloud cover per level, from GFS
+  precip?: (number | null)[]; // mm/h surface precipitation per time, from GFS
+  cape?: (number | null)[]; // J/kg per time, from GFS
   models: Record<string, ModelSeries>;
 }

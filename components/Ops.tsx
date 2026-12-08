@@ -3,9 +3,11 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
-import { ago, fmtAlt, fmtRate, STATUS_COLOR, type Units } from "@/lib/ui/format";
+import { ago, type Units } from "@/lib/ui/format";
 import MissionPanel from "./MissionPanel";
 import LaunchPanel from "./LaunchPanel";
+import MenuDrawer, { type MapStyle, type Site } from "./MenuDrawer";
+import PathPlanner from "./PathPlanner";
 
 const FleetMap = dynamic(() => import("./FleetMap"), { ssr: false });
 
@@ -24,29 +26,46 @@ export default function Ops() {
   const [launchPoint, setLaunchPoint] = useState<[number, number] | null>(null);
   const [units, setUnits] = useState<Units>("imperial");
   const [token, setToken] = useState("");
-  const [showSpaghetti, setShowSpaghetti] = useState(true);
+  const [showSpaghetti, setShowSpaghetti] = useState(false);
+  const [mapStyle, setMapStyle] = useState<MapStyle>("dark");
+  const [radar, setRadar] = useState(false);
+  const [clouds, setClouds] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [plannerOpen, setPlannerOpen] = useState(false);
+  const [selectedSuggestion, setSelectedSuggestion] = useState<string | null>(null);
+  const [sites, setSites] = useState<Site[]>([]);
   const [now, setNow] = useState(0); // set after mount to avoid a hydration mismatch
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     setUnits((localStorage.getItem("hab.units") as Units) || "imperial");
     setToken(localStorage.getItem("hab.token") || "");
-    setShowSpaghetti(localStorage.getItem("hab.spaghetti") !== "off");
+    setShowSpaghetti(localStorage.getItem("hab.suggestions") === "on");
+    setMapStyle((localStorage.getItem("hab.map") as MapStyle) || "dark");
+    setRadar(localStorage.getItem("hab.radar") === "on");
+    setClouds(localStorage.getItem("hab.clouds") === "on");
     setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
 
-  const saveUnits = (u: Units) => {
-    setUnits(u);
-    localStorage.setItem("hab.units", u);
+  const persist = <T,>(set: (v: T) => void, key: string, enc: (v: T) => string) => (v: T) => {
+    set(v);
+    localStorage.setItem(key, enc(v));
   };
-  const toggleSpaghetti = () => {
-    setShowSpaghetti((v) => {
-      localStorage.setItem("hab.spaghetti", v ? "off" : "on");
-      return !v;
-    });
-  };
+  const saveUnits = persist<Units>(setUnits, "hab.units", (u) => u);
+  const saveSpaghetti = persist<boolean>(setShowSpaghetti, "hab.suggestions", (v) => (v ? "on" : "off"));
+  const saveMapStyle = persist<MapStyle>(setMapStyle, "hab.map", (v) => v);
+  const saveRadar = persist<boolean>(setRadar, "hab.radar", (v) => (v ? "on" : "off"));
+  const saveClouds = persist<boolean>(setClouds, "hab.clouds", (v) => (v ? "on" : "off"));
+
+  const reloadSites = useCallback(async () => {
+    const r = await fetch("/api/sites", { cache: "no-store" });
+    if (r.ok) setSites(await r.json());
+  }, []);
+  useEffect(() => {
+    reloadSites();
+  }, [reloadSites]);
   const saveToken = (t: string) => {
     setToken(t);
     localStorage.setItem("hab.token", t);
@@ -89,7 +108,9 @@ export default function Ops() {
 
   useEffect(() => {
     setDetail(null);
+    setSelectedSuggestion(null);
     if (selected) loadDetail(selected);
+    else setPlannerOpen(false);
   }, [selected, loadDetail]);
 
   const refreshAll = useCallback(async () => {
@@ -99,6 +120,12 @@ export default function Ops() {
 
   const active = fleet?.balloons.filter((b) => b.status !== "landed") ?? [];
   const landed = fleet?.balloons.filter((b) => b.status === "landed") ?? [];
+  const startLaunch = () => {
+    setMenuOpen(false);
+    setSelected(null);
+    setLaunching(true);
+  };
+  const panelOpen = launching || (selected && detail);
 
   return (
     <div className="app">
@@ -110,94 +137,122 @@ export default function Ops() {
           setLaunching(false);
           setSelected(id);
         }}
-        onDeselect={() => setSelected(null)}
+        onDeselect={() => {
+          setSelected(null);
+          setMenuOpen(false);
+        }}
         launchMode={launching}
         launchPoint={launchPoint}
         onPickLaunch={setLaunchPoint}
         showSpaghetti={showSpaghetti}
+        selectedSuggestion={selectedSuggestion}
+        onPickSuggestion={setSelectedSuggestion}
+        mapStyle={mapStyle}
+        radar={radar}
+        clouds={clouds}
+        bottomInset={plannerOpen && detail ? 330 : 0}
+        leftInset={panelOpen ? 340 : 0}
       />
 
       <div className="topbar">
-        <span className="chip">
+        <span className="chip" title={`Last simulation tick ${fleet?.lastTick ? ago(now - fleet.lastTick) : "—"} · last weather poll ${fleet?.lastWeather ? ago(now - fleet.lastWeather) : "—"}`}>
           <b>{now ? `${new Date(now).toISOString().slice(0, 19).replace("T", " ")}Z` : "—"}</b>
         </span>
-        <span className="chip" title="Last simulation tick / last weather poll">
-          tick {fleet?.lastTick ? ago(now - fleet.lastTick) : "—"} · wx {fleet?.lastWeather ? ago(now - fleet.lastWeather) : "—"}
-        </span>
-        <button className="btn" onClick={() => saveUnits(units === "imperial" ? "metric" : "imperial")}>
-          {units === "imperial" ? "FT / KT" : "M / MS"}
-        </button>
-        <button className={`btn${showSpaghetti ? "" : " off"}`} onClick={toggleSpaghetti} title="Show or hide GFS spaghetti trajectories">
-          SPAGHETTI {showSpaghetti ? "ON" : "OFF"}
-        </button>
-        <button
-          className="btn primary"
-          onClick={() => {
-            setSelected(null);
-            setLaunching(true);
-          }}
-        >
-          + LAUNCH
-        </button>
       </div>
 
-      <div className="side">
-        {launching ? (
-          <LaunchPanel
-            point={launchPoint}
-            setPoint={setLaunchPoint}
-            token={token}
-            setToken={saveToken}
-            units={units}
-            onClose={() => setLaunching(false)}
-            onLaunched={async (id) => {
-              setLaunching(false);
-              setLaunchPoint(null);
-              await loadFleet();
-              setSelected(id);
-            }}
-          />
-        ) : selected && detail ? (
-          <MissionPanel
-            d={detail}
-            units={units}
-            now={now}
-            token={token}
-            setToken={saveToken}
-            onClose={() => setSelected(null)}
-            onChanged={refreshAll}
-          />
-        ) : (
-          <div className="side-scroll">
-            <div className="callsign" style={{ fontSize: 20 }}>HAB OPS</div>
-            <div className="k" style={{ marginBottom: 12 }}>Fleet · {active.length} aloft · {landed.length} landed</div>
-            {err && <div className="err">{err}</div>}
-            {!fleet && <div className="k">Loading fleet…</div>}
-            {fleet && fleet.balloons.length === 0 && (
-              <div style={{ color: "var(--dim)", lineHeight: 1.6 }}>
-                No balloons yet. Use + LAUNCH to release one from a ground site; it ascends on live model winds.
-              </div>
-            )}
-            {[...active, ...landed].map((b) => (
-              <button
-                key={b.id}
-                className="list-item"
-                style={{ borderLeftColor: STATUS_COLOR[b.status] ?? "var(--line2)" }}
-                onClick={() => setSelected(b.id)}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span style={{ color: "var(--hi)" }}>{b.id}</span>
-                  <span className="k">{b.status}</span>
-                </div>
-                <div className="k" style={{ textTransform: "none" }}>
-                  {fmtAlt(b.alt, units)} · {fmtRate(b.vz, units)} · ballast {(b.ballast * 1000).toFixed(0)} g
-                </div>
-              </button>
-            ))}
-            {selected && !detail && <div className="k">Loading {selected}…</div>}
+      {!panelOpen && (
+        <div className="mini">
+          <button className="btn menu-btn" onClick={() => setMenuOpen(true)} aria-label="Menu">☰</button>
+          <span className="callsign" style={{ fontSize: 16 }}>HAB OPS</span>
+          <span className="k">{active.length} aloft · {landed.length} landed</span>
+          {err && <span className="err" style={{ margin: 0 }}>{err}</span>}
+          {selected && !detail && <span className="k">loading {selected}…</span>}
+        </div>
+      )}
+
+      {panelOpen && (
+        <div className="side">
+          <div className="side-head">
+            <button className="btn menu-btn" onClick={() => setMenuOpen(true)} aria-label="Menu">☰</button>
           </div>
-        )}
-      </div>
+          {launching ? (
+            <LaunchPanel
+              point={launchPoint}
+              setPoint={setLaunchPoint}
+              token={token}
+              setToken={saveToken}
+              units={units}
+              sites={sites}
+              reloadSites={reloadSites}
+              onClose={() => setLaunching(false)}
+              onLaunched={async (id) => {
+                setLaunching(false);
+                setLaunchPoint(null);
+                await loadFleet();
+                setSelected(id);
+              }}
+            />
+          ) : (
+            selected &&
+            detail && (
+              <MissionPanel
+                d={detail}
+                units={units}
+                now={now}
+                token={token}
+                setToken={saveToken}
+                onClose={() => setSelected(null)}
+                onChanged={refreshAll}
+                plannerOpen={plannerOpen}
+                setPlannerOpen={setPlannerOpen}
+                showSpaghetti={showSpaghetti}
+                setShowSpaghetti={saveSpaghetti}
+              />
+            )
+          )}
+        </div>
+      )}
+
+      {plannerOpen && detail && selected && (
+        <PathPlanner
+          d={detail}
+          units={units}
+          now={now}
+          token={token}
+          showSpaghetti={showSpaghetti}
+          setShowSpaghetti={saveSpaghetti}
+          selectedSuggestion={selectedSuggestion}
+          setSelectedSuggestion={setSelectedSuggestion}
+          onChanged={refreshAll}
+          onClose={() => setPlannerOpen(false)}
+        />
+      )}
+
+      {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
+      <MenuDrawer
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        fleet={fleet}
+        onSelect={(id) => {
+          setMenuOpen(false);
+          setLaunching(false);
+          setSelected(id);
+        }}
+        onNewLaunch={startLaunch}
+        units={units}
+        setUnits={saveUnits}
+        token={token}
+        setToken={saveToken}
+        mapStyle={mapStyle}
+        setMapStyle={saveMapStyle}
+        radar={radar}
+        setRadar={saveRadar}
+        clouds={clouds}
+        setClouds={saveClouds}
+        sites={sites}
+        reloadSites={reloadSites}
+        pickPoint={launchPoint}
+      />
     </div>
   );
 }

@@ -32,6 +32,7 @@ interface BalloonRow {
   last_packet: BalloonRecord["lastPacket"];
   prediction: BalloonRecord["prediction"];
   soundings: BalloonRecord["soundings"];
+  settings?: { horizonH?: number; floorOverride?: BalloonRecord["floorOverride"] } | null;
   updated_at: string;
 }
 
@@ -45,6 +46,8 @@ const toRec = (r: BalloonRow): BalloonRecord => ({
   lastPacket: r.last_packet,
   prediction: r.prediction,
   soundings: r.soundings ?? [],
+  horizonH: r.settings?.horizonH,
+  floorOverride: r.settings?.floorOverride ?? null,
   updatedAt: ms(r.updated_at),
 });
 
@@ -59,6 +62,7 @@ const toRow = (b: BalloonRecord): BalloonRow => ({
   last_packet: b.lastPacket,
   prediction: b.prediction,
   soundings: b.soundings,
+  settings: { horizonH: b.horizonH, floorOverride: b.floorOverride ?? null },
   updated_at: iso(b.updatedAt),
 });
 

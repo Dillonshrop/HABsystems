@@ -1,35 +1,45 @@
-import { standardAtmosphere, envAt } from "./atmosphere";
+import { standardAtmosphere, envAt, type EnvColumn } from "./atmosphere";
 import {
   applyCommand,
   DEFAULT_PARAMS,
   derived,
   initialState,
+  planAlt,
   step,
   type BalloonParams,
   type BalloonState,
   type Command,
+  type StepWx,
 } from "./balloon";
-import { R_EARTH } from "./constants";
+import { autoPlan, AUTO_BAND, seriesAt, soundingsPerDay, type Series } from "./autonomy";
+import { GAS, R_EARTH } from "./constants";
 import { solarElevation } from "./solar";
 import {
   getStore,
+  type AltPoint,
   type BalloonRecord,
   type CommandRecord,
   type Packet,
   type PathPoint,
   type Prediction,
+  type SoundingSample,
+  type Suggestion,
   type TrackPoint,
 } from "../store";
 import { WindField, sharedField } from "../wind/field";
 import { ALL_MODELS, GLOBAL_MODELS, PREDICTION_MODEL } from "../wind/models";
-import { fetchElevation, fetchModelRuns, fetchNodes } from "../wind/openmeteo";
+import { fetchElevation, fetchElevations, fetchModelRuns, fetchNodes } from "../wind/openmeteo";
+import { safeFloor, wxAt, type Wx } from "../wx/hazards";
+import { dbzToRate, radarDbz } from "../wx/radar";
 
 const MIN = 60_000;
+const H = 3600_000;
 const DT = 1; // s, truth integration step
-const MAX_CATCHUP_MS = 6 * 3600_000;
-const PRED_HORIZON_MS = 24 * 3600_000;
+const MAX_CATCHUP_MS = 6 * H;
+export const DEFAULT_HORIZON_H = 72;
 const LANDED_RETENTION_MS = 10 * 86400_000;
-const SPAGHETTI_ALTS = [8000, 10000, 12000, 14000, 16000, 18000, 20000, 22000];
+const SUGGEST_ALTS = [9000, 10000, 11000, 12000, 13000, 14000, 15000, 16000, 17000, 18000, 19000, 20000, 21000, 22000];
+const SUGGEST_EVERY_MS = 15 * MIN;
 
 const SOLAR_PEAK_W = 15;
 const LOAD_W = 2.2;
@@ -37,17 +47,37 @@ const LOAD_W = 2.2;
 // ---------------------------------------------------------------- terrain
 
 const elevCache = new Map<string, number>();
+const ek = (lat: number, lon: number) => `${lat.toFixed(2)},${lon.toFixed(2)}`;
 async function terrain(lat: number, lon: number) {
-  const k = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+  const k = ek(lat, lon);
   if (!elevCache.has(k)) elevCache.set(k, await fetchElevation(lat, lon));
   return elevCache.get(k)!;
+}
+async function terrainMany(pts: { lat: number; lon: number }[]) {
+  const coarse = pts.map((p) => ({ lat: Math.round(p.lat * 10) / 10, lon: Math.round(p.lon * 10) / 10 }));
+  const missing = coarse.filter((p) => !elevCache.has(ek(p.lat, p.lon)));
+  if (missing.length) {
+    const z = await fetchElevations(missing);
+    missing.forEach((p, i) => elevCache.set(ek(p.lat, p.lon), z[i]));
+  }
+  if (elevCache.size > 20000) elevCache.clear();
+  return coarse.map((p) => elevCache.get(ek(p.lat, p.lon)) ?? 0);
 }
 
 // ---------------------------------------------------------------- packets, power, soundings
 
-function makePacket(rec: BalloonRecord, field: WindField, col: ReturnType<WindField["column"]>): Packet {
+function modeOf(s: BalloonState): NonNullable<Packet["mode"]> {
+  if (s.status === "landed") return "landed";
+  if (s.status === "terminated") return "terminated";
+  if (s.plan?.source === "auto") return "auto";
+  if (s.plan) return s.plan.aggressive ? "maneuver" : s.plan.points.length === 1 ? "hold" : "plan";
+  return s.auto?.enabled ? "auto" : "free";
+}
+
+function makePacket(rec: BalloonRecord, col: EnvColumn | null, models: string[], wx: Wx | null): Packet {
   const s = rec.state;
   const d = derived(s, rec.params, col);
+  const next = s.plan?.source === "auto" ? (s.plan.dips ?? []).find((x) => x.synoptic >= s.t)?.synoptic ?? null : null;
   return {
     t: s.t,
     lat: s.lat,
@@ -64,17 +94,34 @@ function makePacket(rec: BalloonRecord, field: WindField, col: ReturnType<WindFi
     freeLift: d.freeLift,
     ballast: s.ballast,
     ballastDropped: s.ballastDropped,
-    ballastPct: s.ballast + s.ballastDropped > 0 ? (100 * s.ballast) / (s.ballast + s.ballastDropped) : 0,
+    ballastPct: ballastPct(s),
     ballastQueue: s.ballastQueue,
     gasMass: s.gasMass,
     gasT: s.gasT,
     batteryPct: (100 * rec.power.batteryWh) / rec.power.capacityWh,
     solarW: solarPower(s),
     sunElev: d.sunElev,
-    models: field.modelsAt(s.lat, s.lon),
-    hold: s.hold,
+    models,
+    hold: s.plan && s.plan.points.length === 1 ? { target: s.plan.points[0][1], band: s.plan.band } : null,
     ventRemaining: s.ventRemaining,
+    superpressure: Math.round(d.superpressure),
+    ice: +(s.ice ?? 0).toFixed(3),
+    water: +(s.water ?? 0).toFixed(3),
+    precip: wx ? +wx.precip.toFixed(2) : 0,
+    precipSurface: wx ? +wx.precipSurface.toFixed(2) : 0,
+    radarDbz: wx?.radarDbz ?? null,
+    inCloud: wx?.inCloud ?? false,
+    icing: wx?.icing ?? 0,
+    cloudTop: wx ? Math.round(wx.cloudTop) : 0,
+    rh: wx && Number.isFinite(wx.rh) ? Math.round(wx.rh) : undefined,
+    floor: Math.round(s.floor ?? s.ground + 1500),
+    mode: modeOf(s),
+    nextSounding: next,
   };
+}
+
+function ballastPct(s: BalloonState) {
+  return s.ballast + s.ballastDropped > 0 ? (100 * s.ballast) / (s.ballast + s.ballastDropped) : 0;
 }
 
 function solarPower(s: BalloonState) {
@@ -89,20 +136,81 @@ function updatePower(rec: BalloonRecord, seconds: number) {
   rec.power.batteryWh = Math.min(rec.power.capacityWh, Math.max(0, rec.power.batteryWh + (net * seconds) / 3600));
 }
 
-function recordSounding(rec: BalloonRecord, col: ReturnType<WindField["column"]>) {
+const sample = (z: number, e: ReturnType<typeof envAt>): SoundingSample => [
+  Math.round(z),
+  +e.T.toFixed(2),
+  +e.u.toFixed(2),
+  +e.v.toFixed(2),
+  Math.round(e.P),
+  Number.isFinite(e.rh) ? Math.round(Math.max(1, Math.min(100, e.rh + (Math.random() - 0.5) * 3))) : undefined,
+];
+
+/** Profiles measured on every climb or descent (sounding dips, launch ascent, night sag). */
+function recordSounding(rec: BalloonRecord, col: EnvColumn | null) {
   const s = rec.state;
-  const kind = s.vz > 1 ? "ascent" : s.vz < -1 ? "descent" : null;
-  if (!kind) return;
+  const kind = s.vz > 0.2 ? "ascent" : s.vz < -0.2 ? "descent" : null;
+  if (!kind || s.status === "landed") return;
   let cur = rec.soundings[rec.soundings.length - 1];
-  if (!cur || cur.kind !== kind || s.t - (cur.samples.length ? cur.start : 0) > 12 * 3600_000) {
-    cur = { kind, start: s.t, samples: [] };
+  if (!cur || cur.kind !== kind || s.t - (cur.end ?? cur.start) > 30 * MIN) {
+    cur = { kind, start: s.t, end: s.t, lat: +s.lat.toFixed(3), lon: +s.lon.toFixed(3), samples: [] };
     rec.soundings.push(cur);
-    if (rec.soundings.length > 4) rec.soundings.shift();
+    // Keep the last few profiles that spanned at least 1.5 km (plus whatever is in progress).
+    const deep = (x: typeof cur) => x.samples.length > 1 && Math.abs(x.samples[x.samples.length - 1][0] - x.samples[0][0]) > 1500;
+    rec.soundings = rec.soundings.filter((x, i, a) => i === a.length - 1 || deep(x)).slice(-8);
   }
   const e = envAt(col, s.alt);
-  if (cur.samples.length < 3000) {
-    cur.samples.push([Math.round(s.alt), +e.T.toFixed(2), +e.u.toFixed(2), +e.v.toFixed(2), Math.round(e.P)]);
+  const last = cur.samples[cur.samples.length - 1];
+  if (cur.samples.length < 3000 && (!last || Math.abs(last[0] - s.alt) >= 40)) cur.samples.push(sample(s.alt, e));
+  cur.end = s.t;
+  // GFS below the lowest measured point, so the parcel can be lifted from the surface.
+  const lowest = Math.min(...cur.samples.map((x) => x[0]));
+  if (col && (!cur.fill || s.alt <= lowest)) {
+    cur.fill = col.z.filter((z) => z < lowest - 50).map((z) => sample(z, envAt(col, z)));
   }
+}
+
+// ---------------------------------------------------------------- autonomy
+
+function floorFor(rec: BalloonRecord, t: number) {
+  const fallback = rec.state.ground + 1500;
+  if (rec.floorOverride?.length) return seriesAt(rec.floorOverride, t, fallback);
+  return seriesAt(rec.prediction?.floor, t, fallback);
+}
+
+function isFull(s: BalloonState, p: BalloonParams, col: EnvColumn | null) {
+  const P = envAt(col, s.alt).P;
+  return (s.gasMass * GAS[p.gas].R * s.gasT) / P >= p.vMax * 0.99;
+}
+
+/**
+ * Autonomous flight: cruise at the balloon's natural ceiling (full envelope — stable and free), which
+ * rises as ballast is used, and dip for soundings at 00Z/12Z above the safe floor. The plan is rebuilt
+ * each minute so it tracks the floor forecast; dips already under way are kept.
+ */
+function runAutonomy(rec: BalloonRecord, s: BalloonState, col: EnvColumn | null, horizonEnd: number) {
+  const a = s.auto;
+  if (!a?.enabled || s.status === "terminated" || s.status === "landed") return;
+  const full = isFull(s, rec.params, col);
+  if (a.cruise == null) {
+    if (s.status !== "float" || s.t - rec.launchedAt < 30 * MIN) return;
+    a.cruise = Math.round(s.alt / 100) * 100;
+  }
+  const inDip = s.plan?.source === "auto" && (s.plan.dips ?? []).some((d) => d.start <= s.t && d.end >= s.t);
+  if (full && !inDip && Math.abs(s.vz) < 0.3) a.cruise = Math.round(s.alt / 100) * 100;
+  const ap = autoPlan({
+    from: s.t,
+    to: horizonEnd,
+    cruise: a.cruise,
+    lon: s.lon,
+    perDay: soundingsPerDay(a, ballastPct(s)),
+    floorAt: (t) => floorFor(rec, t),
+    keep: s.plan?.source === "auto" ? s.plan.dips : undefined,
+  });
+  s.plan = { points: ap.points, dips: ap.dips, band: AUTO_BAND, aggressive: false, source: "auto" };
+}
+
+function stepWx(w: Wx): StepWx {
+  return { precip: w.precip, phase: w.phase, lwc: w.lwc, rh: w.rh, inCloud: w.inCloud };
 }
 
 // ---------------------------------------------------------------- truth simulation
@@ -117,7 +225,17 @@ function deliverDue(rec: BalloonRecord, cmds: CommandRecord[], at: number) {
   }
 }
 
-/** Advance one balloon to `target` (ms) on the multi-model median wind field. */
+/** A random, non-empty subset of the models available here — a different blend for every packet. */
+function randomBlend(models: string[]) {
+  const pick = models.filter(() => Math.random() < 0.5);
+  if (!pick.length && models.length) pick.push(models[Math.floor(Math.random() * models.length)]);
+  return pick;
+}
+
+/**
+ * Advance one balloon to `target` (ms). Winds: median of a random subset of the available models,
+ * re-drawn every packet. Weather: GFS precipitation/cloud/icing plus RainViewer's live radar.
+ */
 async function advanceBalloon(rec: BalloonRecord, target: number, field: WindField, cmds: CommandRecord[], deadline: number) {
   const track: TrackPoint[] = [];
   const s = rec.state;
@@ -125,7 +243,10 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     // Too far behind (e.g. scheduler was off): fly the most recent 6 h only.
     s.t = target - MAX_CATCHUP_MS;
   }
-  let col = null as ReturnType<WindField["column"]>;
+  let col = null as EnvColumn | null;
+  let blend: string[] = [];
+  let wx: Wx | null = null;
+  const horizonEnd = target + (rec.horizonH ?? DEFAULT_HORIZON_H) * H;
   while (s.t < target && Date.now() < deadline) {
     const chunkEnd = Math.min(target, Math.floor(s.t / MIN) * MIN + MIN);
     try {
@@ -133,17 +254,30 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     } catch (e) {
       console.error(`wind fetch failed for ${rec.id}:`, (e as Error).message);
     }
-    col = field.column("truth", s.lat, s.lon, (s.t + chunkEnd) / 2, "median");
+    blend = randomBlend(field.modelsAt(s.lat, s.lon));
+    // If the grid nodes here couldn't be fetched (rate limit), keep flying on the last column we had.
+    col = field.column("truth", s.lat, s.lon, (s.t + chunkEnd) / 2, blend) ?? col;
 
     deliverDue(rec, cmds, s.t);
 
-    if ((s.status === "descending" || s.status === "terminated") && s.alt < s.ground + 4000) {
-      s.ground = await terrain(s.lat, s.lon);
+    if (s.status !== "landed" && s.alt < s.ground + 5000) s.ground = await terrain(s.lat, s.lon);
+
+    // Live radar where the balloon is low enough for precipitation to matter.
+    let radar: { dbz: number | null; rate: number } | undefined;
+    if (s.status !== "landed" && s.alt < 16000) {
+      const r = await radarDbz(s.lat, s.lon);
+      radar = { dbz: r.dbz, rate: dbzToRate(r.dbz) };
     }
+    wx = wxAt(col, s.alt, radar);
+    s.floor = rec.floorOverride?.length
+      ? floorFor(rec, s.t)
+      : Math.max(floorFor(rec, s.t), safeFloor(col, s.ground, radar?.rate ?? 0));
+    runAutonomy(rec, s, col, horizonEnd);
 
     const seconds = (chunkEnd - s.t) / 1000;
     const n = Math.max(1, Math.round(seconds / DT));
-    for (let i = 0; i < n; i++) step(s, rec.params, col, seconds / n);
+    const w = stepWx(wx);
+    for (let i = 0; i < n; i++) step(s, rec.params, col, seconds / n, w);
     s.t = chunkEnd;
     updatePower(rec, seconds);
 
@@ -160,7 +294,7 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
       });
     }
   }
-  rec.lastPacket = makePacket(rec, field, col);
+  rec.lastPacket = makePacket(rec, col, blend, wx);
   rec.updatedAt = Date.now();
   return track;
 }
@@ -200,89 +334,149 @@ function advect(lat: number, lon: number, u: number, v: number, dt: number): [nu
 
 /** A balloon is "in transit" when it is climbing or sinking, or about to (valve open, ballast pending). */
 function inTransit(s: BalloonState) {
-  return s.status === "ascending" || s.status === "descending" || s.status === "terminated" || Math.abs(s.vz) > 0.8 || s.ventRemaining > 0 || s.ballastQueue > 0;
+  return s.status === "ascending" || s.status === "descending" || s.status === "terminated" || Math.abs(s.vz) > 0.25 || s.ventRemaining > 0 || s.ballastQueue > 0;
 }
 
-/** Typical vertical speed (m/s, positive) to reach a spaghetti altitude from where the balloon is now. */
-function transitRate(s: BalloonState, up: boolean) {
-  if (up) return s.vz > 1 ? s.vz : 1.5; // free-lift ascent if already climbing, else a ballast-driven climb
-  return s.vz < -1 ? -s.vz : 1.5; // current sink rate, else a vented descent
+const pp = (t: number, lat: number, lon: number, z: number): PathPoint => [t, +lat.toFixed(4), +lon.toFixed(4), Math.round(z)];
+
+/** Safe floor along a path, hourly, from the GFS column and terrain; smoothed with a ±1 h max. */
+async function floorAlong(path: PathPoint[], field: WindField, model: string): Promise<AltPoint[]> {
+  if (!path.length) return [];
+  const pts: PathPoint[] = [];
+  for (let t = path[0][0]; t <= path[path.length - 1][0]; t += H) {
+    const i = path.findIndex((p) => p[0] >= t);
+    pts.push(path[Math.max(0, i)]);
+  }
+  const ground = await terrainMany(pts.map((p) => ({ lat: p[1], lon: p[2] })));
+  const raw = pts.map((p, i) => safeFloor(field.column("pred", p[1], p[2], p[0], model), ground[i]));
+  return pts.map((p, i) => [p[0], Math.max(raw[i], raw[i - 1] ?? 0, raw[i + 1] ?? 0)] as AltPoint);
 }
 
-async function predict(rec: BalloonRecord, field: WindField, cmds: CommandRecord[], gfsRun: number | null): Promise<Prediction> {
+/**
+ * Suggested flights: cruise at each altitude with the autonomous sounding dips, flown kinematically
+ * (plan-following at up to 1 m/s) through GFS winds. These are the paths the operator can pick from.
+ */
+async function suggest(rec: BalloonRecord, field: WindField, end: number, model: string, opts: { minFetchedAt?: number }): Promise<Suggestion[]> {
+  const s0 = rec.state;
+  const start = s0.t;
+  const perDay = soundingsPerDay(s0.auto, ballastPct(s0));
+  const tracks = SUGGEST_ALTS.map((cruise) => {
+    const ap = autoPlan({ from: start, to: end, cruise, lon: s0.lon, perDay, floorAt: (t) => floorFor(rec, t) });
+    return {
+      cruise,
+      ap,
+      plan: { points: ap.points, band: AUTO_BAND, aggressive: false, source: "auto" as const },
+      z: s0.alt,
+      lat: s0.lat,
+      lon: s0.lon,
+      col: null as EnvColumn | null,
+      lastOut: start,
+      path: [pp(start, s0.lat, s0.lon, s0.alt)],
+    };
+  });
+  const dt = 120;
+  for (let t = start; t < end; t += dt * 1000) {
+    if ((t - start) % (30 * MIN) === 0) await field.ensure(tracks.flatMap((x) => field.keysFor("pred", x.lat, x.lon)), t + 15 * MIN, opts);
+    for (const x of tracks) {
+      const target = planAlt(x.plan, t + dt * 500);
+      const zNext = x.z + Math.max(-dt, Math.min(dt, target - x.z));
+      const zMid = 0.5 * (x.z + zNext);
+      // Missing grid nodes (request budget) fall back to the last column this track had.
+      const c1 = field.column("pred", x.lat, x.lon, t, model) ?? x.col;
+      if (!c1) throw new Error("no suggestion winds available yet");
+      x.col = c1;
+      const e1 = envAt(c1, zMid);
+      const [mlat, mlon] = advect(x.lat, x.lon, e1.u, e1.v, dt / 2);
+      const e2 = envAt(field.column("pred", mlat, mlon, t + dt * 500, model) ?? c1, zMid);
+      [x.lat, x.lon] = advect(x.lat, x.lon, e2.u, e2.v, dt);
+      x.z = zNext;
+      const tn = t + dt * 1000;
+      if (tn - x.lastOut >= 15 * MIN || tn >= end) {
+        x.path.push(pp(tn, x.lat, x.lon, x.z));
+        x.lastOut = tn;
+      }
+    }
+  }
+  return tracks.map((x) => ({
+    id: `c${x.cruise / 1000}`,
+    cruise: x.cruise,
+    soundings: x.ap.dips.filter((d) => d.synoptic > start && d.synoptic <= end).length,
+    profile: x.ap.points.filter((p, i, a) => p[0] <= end || (i > 0 && a[i - 1][0] < end)),
+    path: x.path,
+  }));
+}
+
+/**
+ * GFS forecast for one balloon over its horizon: full physics with the autopilot, the current plan
+ * (autonomous or operator), queued commands, and forecast precipitation/icing loading. Also the safe
+ * floor along the path and (every 15 min, or when forced) the suggested flights.
+ */
+async function predict(
+  rec: BalloonRecord,
+  field: WindField,
+  cmds: CommandRecord[],
+  gfsRun: number | null,
+  withSuggestions: boolean,
+): Promise<Prediction> {
   const model = PREDICTION_MODEL.id;
-  const opts = gfsRun ? { minFetchedAt: gfsRun } : {};
+  // Forecast nodes are refetched every other GFS run (12 h): halves Open-Meteo usage for a few hours' staleness.
+  const opts = gfsRun ? { minFetchedAt: gfsRun - 6 * H - 30 * MIN } : {};
+  const horizonH = rec.horizonH ?? DEFAULT_HORIZON_H;
   const start = rec.state.t;
-  const end = start + PRED_HORIZON_MS;
+  const end = start + horizonH * H;
 
-  // 1) Full-physics forecast on GFS: the balloon as commanded (queued commands + hold).
-  //    During ascent/descent: 2 s steps, wind column refreshed every minute (it crosses shear layers and
-  //    jet levels quickly), a path point every 30 s. At float: 5 s steps, 5-minute column, 10-minute points.
   const s: BalloonState = structuredClone(rec.state);
   const queued = cmds.filter((c) => c.balloonId === rec.id && c.status === "queued").sort((a, b) => a.deliverAt - b.deliverAt);
-  const path: PathPoint[] = [[s.t, +s.lat.toFixed(4), +s.lon.toFixed(4), Math.round(s.alt)]];
-  let col: ReturnType<WindField["column"]> = null;
+  const path: PathPoint[] = [pp(s.t, s.lat, s.lon, s.alt)];
+  let col: EnvColumn | null = null;
   let colAt = -Infinity;
   let lastOut = s.t;
+  let w: StepWx | null = null;
   while (s.t < end && s.status !== "landed") {
     while (queued.length && queued[0].deliverAt <= s.t) applyCommand(s, queued.shift()!.command);
     const vertical = inTransit(s);
-    const refresh = vertical ? MIN : 5 * MIN;
+    const refresh = vertical ? 2 * MIN : 10 * MIN;
     if (s.t - colAt >= refresh || !col) {
       await field.ensure(field.keysFor("pred", s.lat, s.lon), s.t, opts);
-      col = field.column("pred", s.lat, s.lon, s.t + refresh / 2, model);
+      col = field.column("pred", s.lat, s.lon, s.t + refresh / 2, model) ?? col;
+      if (!col) throw new Error("no forecast winds available yet (keeping the previous prediction)");
       colAt = s.t;
+      s.floor = floorFor(rec, s.t);
+      if (s.alt < s.ground + 5000 && s.status !== "ascending") s.ground = (await terrainMany([{ lat: s.lat, lon: s.lon }]))[0];
+      w = stepWx(wxAt(col, s.alt));
+      if (!s.plan || s.plan.source === "auto") runAutonomy(rec, s, col, end + 12 * H);
     }
-    step(s, rec.params, col, vertical ? 2 : 5);
-    if (s.t - lastOut >= (vertical ? 30_000 : 10 * MIN) || (s.status as string) === "landed") {
-      path.push([s.t, +s.lat.toFixed(4), +s.lon.toFixed(4), Math.round(s.alt)]);
+    step(s, rec.params, col, vertical ? 5 : 10, w);
+    if (s.t - lastOut >= (vertical ? MIN : 10 * MIN) || (s.status as string) === "landed") {
+      path.push(pp(s.t, s.lat, s.lon, s.alt));
       lastOut = s.t;
     }
   }
 
-  // 2) Spaghetti on GFS: climb or sink from the current altitude to each level (advected by the wind at
-  //    every altitude passed through), then hold there. 30 s steps while any track is in transit, 10 min after.
-  const alts = [...new Set([...SPAGHETTI_ALTS, Math.round(rec.state.alt / 500) * 500])].filter((a) => a > 3000);
-  const tr = alts.map((target) => ({
-    target,
-    z: rec.state.alt,
-    rate: transitRate(rec.state, target > rec.state.alt),
-    lat: rec.state.lat,
-    lon: rec.state.lon,
-    lastOut: start,
-    path: [[start, +rec.state.lat.toFixed(4), +rec.state.lon.toFixed(4), Math.round(rec.state.alt)]] as PathPoint[],
-  }));
-  if (rec.state.status !== "landed") {
-    for (let t = start; t < end; ) {
-      const anyTransit = tr.some((x) => Math.abs(x.z - x.target) > 1);
-      const dt = anyTransit ? 30 : 600;
-      await field.ensure(tr.flatMap((x) => field.keysFor("pred", x.lat, x.lon)), t, opts);
-      for (const x of tr) {
-        const moving = Math.abs(x.z - x.target) > 1;
-        const zNext = moving ? x.z + Math.sign(x.target - x.z) * Math.min(x.rate * dt, Math.abs(x.target - x.z)) : x.z;
-        const zMid = 0.5 * (x.z + zNext);
-        const c1 = field.column("pred", x.lat, x.lon, t, model);
-        const e1 = envAt(c1, zMid);
-        const [mlat, mlon] = advect(x.lat, x.lon, e1.u, e1.v, dt / 2);
-        const c2 = field.column("pred", mlat, mlon, t + (dt / 2) * 1000, model) ?? c1;
-        const e2 = envAt(c2, zMid);
-        [x.lat, x.lon] = advect(x.lat, x.lon, e2.u, e2.v, dt);
-        x.z = zNext;
-        const tNext = t + dt * 1000;
-        if (tNext - x.lastOut >= (moving ? 60_000 : 30 * MIN)) {
-          x.path.push([tNext, +x.lat.toFixed(4), +x.lon.toFixed(4), Math.round(x.z)]);
-          x.lastOut = tNext;
-        }
-      }
-      t += dt * 1000;
+  const floor = await floorAlong(path, field, model);
+  const prev = rec.prediction;
+  const stale = !prev?.suggestions || Date.now() - (prev.suggestionsAt ?? 0) > SUGGEST_EVERY_MS || prev.horizonH !== horizonH;
+  let suggestions = prev?.suggestions ?? [];
+  let suggestionsAt = prev?.suggestionsAt ?? 0;
+  if (rec.state.status !== "landed" && (withSuggestions || stale)) {
+    try {
+      suggestions = await suggest(rec, field, end, model, opts);
+      suggestionsAt = Date.now();
+    } catch (e) {
+      console.warn(`suggestions for ${rec.id}: ${(e as Error).message}`);
     }
   }
-
-  return { computedAt: Date.now(), model, modelRun: gfsRun, path, spaghetti: tr.map((x) => ({ alt: x.target, path: x.path })) };
+  return { computedAt: Date.now(), model, modelRun: gfsRun, horizonH, path, floor, suggestions, suggestionsAt };
 }
 
 /** Recompute GFS predictions in place; stops early (leaving older predictions) if the deadline passes. */
-async function repredict(recs: BalloonRecord[], field = sharedField(), cmds?: CommandRecord[], deadline = Infinity) {
+async function repredict(
+  recs: BalloonRecord[],
+  field = sharedField(),
+  cmds?: CommandRecord[],
+  deadline = Infinity,
+  withSuggestions = false,
+) {
   const store = getStore();
   const runs = (await store.getMeta<Record<string, number>>("model_runs")) ?? {};
   cmds ??= await store.getQueuedCommands(recs.map((r) => r.id));
@@ -292,7 +486,7 @@ async function repredict(recs: BalloonRecord[], field = sharedField(), cmds?: Co
     if (r.state.status === "landed") continue;
     if (Date.now() > deadline) break;
     try {
-      r.prediction = await predict(r, field, queued, runs[PREDICTION_MODEL.id] ?? null);
+      r.prediction = await predict(r, field, queued, runs[PREDICTION_MODEL.id] ?? null, withSuggestions);
       n++;
     } catch (e) {
       console.error(`prediction failed for ${r.id}:`, (e as Error).message);
@@ -365,6 +559,7 @@ export interface LaunchInput {
   vMax?: number; // m³
   gas?: "He" | "H2";
   holdAltitude?: number; // m, optional hold engaged at launch
+  soundings?: 0 | 1 | 2 | null; // autonomous soundings per day (null = by ballast)
 }
 
 function num(x: unknown, lo: number, hi: number, def: number) {
@@ -385,7 +580,7 @@ export async function launch(input: LaunchInput) {
     envelopeMass: num(input.envelopeMass, 0.5, 20, DEFAULT_PARAMS.envelopeMass),
     vMax: num(input.vMax, 5, 500, DEFAULT_PARAMS.vMax),
   };
-  const ballast = num(input.ballast, 0, 20, 3);
+  const ballast = num(input.ballast, 0, 20, 4);
   const freeLift = num(input.freeLift, 0.05, 1, 0.25);
 
   const now = Date.now();
@@ -405,6 +600,7 @@ export async function launch(input: LaunchInput) {
 
   const state = initialState({ t: now, lat, lon, ground, params, ballast, freeLift, groundT });
   if (input.holdAltitude) applyCommand(state, { type: "hold", altitude: num(input.holdAltitude, 1000, 30000, 15000) });
+  if (input.soundings !== undefined && state.auto) state.auto.soundings = input.soundings;
 
   const rec: BalloonRecord = {
     id,
@@ -418,12 +614,19 @@ export async function launch(input: LaunchInput) {
     soundings: [],
     updatedAt: now,
   };
-  rec.lastPacket = makePacket(rec, field, col);
+  rec.lastPacket = makePacket(rec, col, field.modelsAt(lat, lon), wxAt(col, ground));
   await store.saveBalloons([rec]);
   await store.addTrack([{ balloonId: id, t: now, lat, lon, alt: ground, vz: 0, coarse: true }]);
-  await repredict([rec], field);
+  await repredict([rec], field, [], Infinity, true);
   await store.saveBalloons([rec]);
   return rec;
+}
+
+function soundingsArg(x: unknown): 0 | 1 | 2 | null | undefined {
+  if (x === undefined) return undefined;
+  if (x === null || x === "auto") return null;
+  const n = num(x, 0, 2, NaN);
+  return Math.round(n) as 0 | 1 | 2;
 }
 
 export function parseCommand(body: unknown): Command {
@@ -434,9 +637,24 @@ export function parseCommand(body: unknown): Command {
     case "ballast":
       return { type: "ballast", grams: num(b.grams, 1, 5000, NaN) };
     case "hold":
-      return { type: "hold", altitude: num(b.altitude, 1000, 30000, NaN), band: num(b.band, 50, 3000, 300) };
+      return { type: "hold", altitude: num(b.altitude, 1000, 30000, NaN), band: num(b.band, 50, 3000, 300), aggressive: b.aggressive === true };
     case "release_hold":
       return { type: "release_hold" };
+    case "plan": {
+      if (!Array.isArray(b.points) || b.points.length < 1 || b.points.length > 400) throw new Error("plan needs 1–400 points");
+      const now = Date.now();
+      const points = (b.points as unknown[]).map((p) => {
+        if (!Array.isArray(p) || p.length !== 2) throw new Error("plan points are [t ms, altitude m]");
+        return [num(p[0], now - 6 * H, now + 10 * 86400_000, NaN), num(p[1], 1000, 30000, NaN)] as [number, number];
+      });
+      return { type: "plan", points, band: num(b.band, 100, 5000, 800), aggressive: b.aggressive === true };
+    }
+    case "auto":
+      return {
+        type: "auto",
+        soundings: soundingsArg(b.soundings),
+        cruise: b.cruise === undefined ? undefined : b.cruise === null ? null : num(b.cruise, 5000, 30000, NaN),
+      };
     case "terminate":
       return { type: "terminate" };
     default:
@@ -459,7 +677,7 @@ export async function queueCommand(id: string, command: Command) {
     status: "queued",
     executedAt: null,
   });
-  await repredict([rec]);
+  await repredict([rec], sharedField(), undefined, Infinity, command.type === "plan" || command.type === "auto");
   await store.saveBalloons([rec]);
   return cmd;
 }
@@ -475,6 +693,60 @@ export async function cancelCommand(id: string, commandId: number) {
     await repredict([rec]);
     await store.saveBalloons([rec]);
   }
+}
+
+/** Ground-side settings: prediction horizon and an operator safe floor (null = automatic). */
+export async function updateSettings(id: string, body: unknown) {
+  const b = body as Record<string, unknown>;
+  const store = getStore();
+  const rec = await store.getBalloon(id);
+  if (!rec) throw new Error("no such balloon");
+  if (b.horizonH !== undefined) rec.horizonH = Math.round(num(b.horizonH, 6, 120, NaN));
+  if (b.floorOverride !== undefined) {
+    if (b.floorOverride === null) rec.floorOverride = null;
+    else {
+      if (!Array.isArray(b.floorOverride) || b.floorOverride.length < 1 || b.floorOverride.length > 200) throw new Error("floor needs 1–200 points");
+      rec.floorOverride = (b.floorOverride as unknown[])
+        .map((p) => {
+          if (!Array.isArray(p) || p.length !== 2) throw new Error("floor points are [t ms, altitude m]");
+          return [num(p[0], 0, 4e12, NaN), num(p[1], 0, 25000, NaN)] as AltPoint;
+        })
+        .sort((x, y) => x[0] - y[0]);
+    }
+  }
+  if (rec.state.status !== "landed") await repredict([rec], sharedField(), undefined, Infinity, true);
+  await store.saveBalloons([rec]);
+  return { horizonH: rec.horizonH ?? DEFAULT_HORIZON_H, floorOverride: rec.floorOverride ?? null };
+}
+
+// ---------------------------------------------------------------- launch sites
+
+export interface LaunchSite {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+}
+
+export async function getSites(): Promise<LaunchSite[]> {
+  return (await getStore().getMeta<LaunchSite[]>("launch_sites")) ?? [];
+}
+
+export async function saveSite(body: unknown) {
+  const b = body as Record<string, unknown>;
+  const name = String(b?.name ?? "").trim().slice(0, 60);
+  if (!name) throw new Error("site needs a name");
+  const site: LaunchSite = { id: `s${Date.now().toString(36)}`, name, lat: num(b.lat, -85, 85, NaN), lon: num(b.lon, -180, 180, NaN) };
+  const sites = (await getSites()).filter((x) => x.name.toLowerCase() !== name.toLowerCase());
+  sites.push(site);
+  await getStore().setMeta("launch_sites", sites.slice(-100));
+  return site;
+}
+
+export async function deleteSite(id: string) {
+  const sites = (await getSites()).filter((x) => x.id !== id);
+  await getStore().setMeta("launch_sites", sites);
+  return sites;
 }
 
 // ---------------------------------------------------------------- views

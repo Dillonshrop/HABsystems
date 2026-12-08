@@ -2,19 +2,7 @@
 
 import { useState } from "react";
 import { altUnit, fromUserAlt, type Units } from "@/lib/ui/format";
-
-const SITES: { name: string; lat: number; lon: number }[] = [
-  { name: "Boulder, CO", lat: 40.015, lon: -105.27 },
-  { name: "Oakland, CA", lat: 37.72, lon: -122.22 },
-  { name: "Hilo, HI", lat: 19.72, lon: -155.05 },
-  { name: "Wallops Island, VA", lat: 37.94, lon: -75.46 },
-  { name: "Cádiz, ES", lat: 36.53, lon: -6.29 },
-  { name: "Tromsø, NO", lat: 69.65, lon: 18.96 },
-  { name: "Ascension Island", lat: -7.95, lon: -14.36 },
-  { name: "Darwin, AU", lat: -12.42, lon: 130.89 },
-  { name: "Okinawa, JP", lat: 26.21, lon: 127.68 },
-  { name: "Punta Arenas, CL", lat: -53.0, lon: -70.85 },
-];
+import type { Site } from "./MenuDrawer";
 
 interface Props {
   point: [number, number] | null;
@@ -22,14 +10,19 @@ interface Props {
   token: string;
   setToken: (t: string) => void;
   units: Units;
+  sites: Site[];
+  reloadSites: () => Promise<void>;
   onClose: () => void;
   onLaunched: (id: string) => void;
 }
 
-export default function LaunchPanel({ point, setPoint, token, setToken, units, onClose, onLaunched }: Props) {
+export default function LaunchPanel({ point, setPoint, token, setToken, units, sites, reloadSites, onClose, onLaunched }: Props) {
   const [site, setSite] = useState("");
   const [freeLift, setFreeLift] = useState("25");
-  const [ballast, setBallast] = useState("3.0");
+  const [ballast, setBallast] = useState("4.0");
+  const [soundings, setSoundings] = useState<"auto" | "0" | "1" | "2">("auto");
+  const [saveName, setSaveName] = useState("");
+  const [saved, setSaved] = useState<string | null>(null);
   const [payload, setPayload] = useState("1.3");
   const [gas, setGas] = useState<"He" | "H2">("He");
   const [hold, setHold] = useState("");
@@ -37,10 +30,28 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, o
   const [err, setErr] = useState<string | null>(null);
 
   const pickSite = (name: string) => {
-    const s = SITES.find((x) => x.name === name);
+    const s = sites.find((x) => x.name === name);
     setSite(name);
     if (s) setPoint([s.lat, s.lon]);
   };
+
+  async function saveSite() {
+    setErr(null);
+    setSaved(null);
+    if (!point) return setErr("Pick a point on the map first.");
+    if (!saveName.trim()) return setErr("Give the site a name.");
+    const r = await fetch("/api/sites", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ops-token": token },
+      body: JSON.stringify({ name: saveName.trim(), lat: point[0], lon: point[1] }),
+    });
+    const j = await r.json();
+    if (!r.ok) return setErr(j.error ?? "could not save site");
+    await reloadSites();
+    setSite(j.name);
+    setSaveName("");
+    setSaved(`Saved ${j.name}`);
+  }
 
   async function go() {
     setErr(null);
@@ -67,6 +78,7 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, o
           payloadMass: pl,
           gas,
           holdAltitude: holdM,
+          soundings: soundings === "auto" ? null : Number(soundings),
         }),
       });
       const j = await r.json();
@@ -86,15 +98,15 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, o
         <button className="btn ghost" onClick={onClose} aria-label="Close">x</button>
       </div>
       <div className="k" style={{ margin: "4px 0 12px", textTransform: "none" }}>
-        Pick a site or click the map. The balloon is released now and flies on live model winds.
+        Pick a saved site or click the map. The balloon is released now, flies on live model winds and takes over autonomously at float.
       </div>
 
       <div className="field" style={{ marginBottom: 8 }}>
         <span className="k">Site</span>
         <select className="in" value={site} onChange={(e) => pickSite(e.target.value)}>
-          <option value="">Custom (click map)</option>
-          {SITES.map((s) => (
-            <option key={s.name} value={s.name}>{s.name}</option>
+          <option value="">{sites.length ? "Custom (click map)" : "No saved sites — click the map"}</option>
+          {sites.map((s) => (
+            <option key={s.id} value={s.name}>{s.name}</option>
           ))}
         </select>
       </div>
@@ -109,8 +121,16 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, o
         </div>
       </div>
 
+      {point && !sites.some((x) => x.name === site) && (
+        <div style={{ display: "flex", gap: 4, marginBottom: 8 }}>
+          <input className="in" placeholder="Save this point as…" value={saveName} onChange={(e) => setSaveName(e.target.value)} />
+          <button className="btn" onClick={saveSite}>SAVE SITE</button>
+        </div>
+      )}
+      {saved && <div className="ok" style={{ marginBottom: 6 }}>{saved}</div>}
+
       <div className="sep" />
-      <div className="k" style={{ marginBottom: 6 }}>Vehicle · 50 m³ zero-pressure envelope (2.2 kg)</div>
+      <div className="k" style={{ marginBottom: 6 }}>Vehicle · 50 m³ envelope with 5% pressure margin (2.2 kg)</div>
       <div className="grid2" style={{ marginBottom: 8 }}>
         <div className="field">
           <span className="k">Free lift %</span>
@@ -132,8 +152,17 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, o
           </select>
         </div>
       </div>
+      <div className="field" style={{ marginBottom: 8 }}>
+        <span className="k">Autonomous soundings per day</span>
+        <select className="in" value={soundings} onChange={(e) => setSoundings(e.target.value as typeof soundings)}>
+          <option value="auto">Automatic (2 while ballast ≥80%, 1 to 35%, then none)</option>
+          <option value="2">2 · 00Z and 12Z</option>
+          <option value="1">1 · whichever is nearest local dawn</option>
+          <option value="0">None</option>
+        </select>
+      </div>
       <div className="field" style={{ marginBottom: 12 }}>
-        <span className="k">Hold altitude after ascent ({altUnit(units)}, optional)</span>
+        <span className="k">Hold altitude after ascent ({altUnit(units)}, optional — disables autonomy)</span>
         <input className="in" placeholder={units === "imperial" ? "49000" : "15000"} value={hold} onChange={(e) => setHold(e.target.value)} />
       </div>
 

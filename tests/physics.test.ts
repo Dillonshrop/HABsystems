@@ -50,8 +50,9 @@ describe("zero-pressure balloon", () => {
   it("descends after venting and recovers after dropping ballast", () => {
     const s = run(launch(), 3 * 3600);
     const floatAlt = s.alt;
-    applyCommand(s, { type: "vent", seconds: 60 });
-    run(s, 1200);
+    // The first part of a vent only bleeds off the envelope's pressure margin; then it sinks.
+    applyCommand(s, { type: "vent", seconds: 150 });
+    run(s, 1800);
     expect(s.alt).toBeLessThan(floatAlt - 500);
     expect(s.vz).toBeLessThan(0);
     applyCommand(s, { type: "ballast", grams: 400 });
@@ -67,9 +68,16 @@ describe("zero-pressure balloon", () => {
     expect(s.alt).toBeGreaterThan(floatAlt + 400);
   });
 
-  it("hold mode keeps the balloon near a target below its ceiling", () => {
+  it("a conservative hold settles within its wide dead band", () => {
     const s = run(launch(), 3 * 3600);
     applyCommand(s, { type: "hold", altitude: 14000, band: 300 });
+    run(s, 4 * 3600);
+    expect(Math.abs(s.alt - 14000)).toBeLessThan(2600);
+  });
+
+  it("an aggressive manoeuvre holds a tight band", () => {
+    const s = run(launch(), 3 * 3600);
+    applyCommand(s, { type: "hold", altitude: 14000, band: 300, aggressive: true });
     run(s, 4 * 3600);
     expect(Math.abs(s.alt - 14000)).toBeLessThan(900);
   });

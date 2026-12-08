@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import type { BalloonDetail } from "@/lib/ui/types";
 import { labelOf } from "@/lib/wind/models";
 import {
@@ -19,7 +20,8 @@ import {
   windDir,
   type Units,
 } from "@/lib/ui/format";
-import { AltitudeChart, BalloonGlyph, SoundingChart } from "./charts";
+import { AltitudeChart, BalloonGlyph } from "./charts";
+import SkewT, { buildProfile, liftParcel } from "./SkewT";
 
 type Tab = "mission" | "soundings" | "command";
 
@@ -31,9 +33,14 @@ interface Props {
   setToken: (t: string) => void;
   onClose: () => void;
   onChanged: () => Promise<void>;
+  plannerOpen: boolean;
+  setPlannerOpen: (v: boolean) => void;
+  showSpaghetti: boolean;
+  setShowSpaghetti: (v: boolean) => void;
 }
 
-export default function MissionPanel({ d, units, now, token, setToken, onClose, onChanged }: Props) {
+export default function MissionPanel(props: Props) {
+  const { d, units, now, token, setToken, onClose, onChanged } = props;
   const [tab, setTab] = useState<Tab>("mission");
   return (
     <div className="side-scroll">
@@ -50,7 +57,20 @@ export default function MissionPanel({ d, units, now, token, setToken, onClose, 
       </div>
       {tab === "mission" && <Mission d={d} units={units} now={now} />}
       {tab === "soundings" && <Soundings d={d} units={units} />}
-      {tab === "command" && <CommandDesk d={d} units={units} now={now} token={token} setToken={setToken} onChanged={onChanged} />}
+      {tab === "command" && (
+        <CommandDesk
+          d={d}
+          units={units}
+          now={now}
+          token={token}
+          setToken={setToken}
+          onChanged={onChanged}
+          plannerOpen={props.plannerOpen}
+          setPlannerOpen={props.setPlannerOpen}
+          showSpaghetti={props.showSpaghetti}
+          setShowSpaghetti={props.setShowSpaghetti}
+        />
+      )}
     </div>
   );
 }
@@ -77,8 +97,14 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
           </a>
         </div>
       )}
-      <div className="k" style={{ marginBottom: 10, textTransform: "none" }}>
+      <div className="k" style={{ marginBottom: 6, textTransform: "none" }}>
         {fmtLat(p.lat)}, {fmtLat(p.lon)} · from {d.launchSite.name}
+      </div>
+      <WeatherAlerts p={p} units={units} />
+      <div className="k" style={{ marginBottom: 10, textTransform: "none" }}>
+        mode <span style={{ color: "var(--hi)" }}>{(p.mode ?? "auto").toUpperCase()}</span>
+        {p.nextSounding ? <> · next sounding {new Date(p.nextSounding).toISOString().slice(11, 13)}Z {new Date(p.nextSounding).toISOString().slice(5, 10)}</> : null}
+        {p.floor ? <> · floor {fmtAlt(p.floor, units)}</> : null}
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "3px 10px", marginBottom: 10 }}>
@@ -132,8 +158,13 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
       <div className="row"><span className="k">Free lift</span><span>{(p.freeLift * 1000).toFixed(0)} g</span></div>
       <div className="row"><span className="k">Gas vented</span><span>{(s.gasVented * 1000).toFixed(0)} g</span></div>
       <div className="row"><span className="k">Sun elevation</span><span>{p.sunElev.toFixed(1)}°</span></div>
-      <div className="row"><span className="k">Hold</span><span>{s.hold ? `${fmtAlt(s.hold.target, units)} ±${fmtAlt(s.hold.band, units)}` : "off"}</span></div>
-      <div className="row"><span className="k">Wind models</span><span>{p.models.map(labelOf).join(" · ") || "—"} (median)</span></div>
+      <div className="row"><span className="k">Envelope pressure</span><span>{p.superpressure ? `+${p.superpressure} Pa (full)` : "slack"}</span></div>
+      <div className="row"><span className="k">Ice / water load</span><span>{Math.round((p.ice ?? 0) * 1000)} g / {Math.round((p.water ?? 0) * 1000)} g</span></div>
+      <div className="row"><span className="k">Precip at balloon</span><span>{(p.precip ?? 0).toFixed(1)} mm/h{p.radarDbz != null ? ` · radar ${p.radarDbz} dBZ` : ""}</span></div>
+      <div className="row"><span className="k">Cloud / icing</span><span>{p.inCloud ? "in cloud" : "clear"}{p.icing ? ` · ${["", "light", "moderate", "severe"][p.icing]} icing` : ""}</span></div>
+      <div className="row"><span className="k">Humidity</span><span>{p.rh != null ? `${p.rh}%` : "—"}</span></div>
+      <div className="row"><span className="k">Plan</span><span>{s.plan ? (s.plan.source === "auto" ? "autonomous" : s.plan.points.length === 1 ? `hold ${fmtAlt(s.plan.points[0][1], units)}` : `operator, ${s.plan.points.length} pts`) + (s.plan.aggressive ? " · manoeuvre" : "") : "none"}</span></div>
+      <div className="row"><span className="k">Wind models</span><span>{p.models.map(labelOf).join(" · ") || "—"} (this packet)</span></div>
       <div className="row"><span className="k">Last packet</span><span>{ago(now - p.t)}</span></div>
     </div>
   );
@@ -142,22 +173,50 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
 function Soundings({ d, units }: { d: BalloonDetail; units: Units }) {
   const list = [...d.soundings].reverse();
   const [idx, setIdx] = useState(0);
-  const cur = list[idx];
-  if (!cur) return <div className="k" style={{ textTransform: "none" }}>No soundings yet. One is recorded during every ascent or descent.</div>;
+  const [big, setBig] = useState(false);
+  const cur = list[Math.min(idx, list.length - 1)];
+  if (!cur) return <div className="k" style={{ textTransform: "none" }}>No soundings yet. One is recorded on every climb or descent — the autopilot dips for 00Z/12Z.</div>;
+  const depth = cur.samples.length ? Math.abs(cur.samples[cur.samples.length - 1][0] - cur.samples[0][0]) : 0;
+  const parcel = liftParcel(buildProfile(cur.samples, cur.fill));
+  const syn = Math.round((cur.end ?? cur.start) / (12 * 3600_000)) * 12 * 3600_000;
   return (
     <div>
       <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
         {list.map((s, i) => (
           <button key={s.start} className={`btn${i === idx ? " primary" : ""}`} onClick={() => setIdx(i)}>
-            {s.kind} {new Date(s.start).toISOString().slice(11, 16)}Z
+            {s.kind === "ascent" ? "▲" : "▼"} {new Date(s.end ?? s.start).toISOString().slice(5, 16).replace("T", " ")}Z
           </button>
         ))}
       </div>
-      <SoundingChart samples={cur.samples} units={units} />
+      <div className="k" style={{ textTransform: "none", marginBottom: 6 }}>
+        {cur.kind} · {fmtAlt(depth, units)} deep · nearest synoptic {new Date(syn).toISOString().slice(11, 13)}Z
+        {cur.lat != null ? ` · ${cur.lat.toFixed(2)}, ${cur.lon?.toFixed(2)}` : ""}
+      </div>
+      <div style={{ position: "relative" }}>
+        <SkewT samples={cur.samples} fill={cur.fill} width={312} />
+        <button className="btn" style={{ position: "absolute", left: 30, top: 8, padding: "2px 6px" }} onClick={() => setBig(true)} title="Enlarge">⤢</button>
+      </div>
+      <div className="k" style={{ textTransform: "none", marginTop: 4, lineHeight: 1.5 }}>
+        <span style={{ color: "#e05d5d" }}>━</span> T <span style={{ color: "#5fd37a" }}>━</span> Td (solid measured, dashed GFS below the balloon) ·{" "}
+        <span style={{ color: "#e8eef3" }}>┅</span> surface parcel · <span style={{ color: "#e05d5d" }}>■</span> CAPE <span style={{ color: "#6a9be6" }}>■</span> CIN
+        {parcel ? ` · CAPE ${parcel.cape} · CIN ${parcel.cin} J/kg` : ""}
+      </div>
+      {big && createPortal(
+        <div className="skewt-modal" onClick={() => setBig(false)}>
+          <div onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+              <span className="callsign" style={{ fontSize: 16 }}>{d.id} · {cur.kind} sounding {new Date(cur.end ?? cur.start).toISOString().slice(0, 16).replace("T", " ")}Z</span>
+              <button className="btn ghost" onClick={() => setBig(false)}>x</button>
+            </div>
+            <SkewT samples={cur.samples} fill={cur.fill} width={720} />
+          </div>
+        </div>,
+        document.body,
+      )}
       <div className="sep" />
       <table className="wind">
         <thead>
-          <tr><th>Alt</th><th>T</th><th>Wind</th><th>P</th></tr>
+          <tr><th>Alt</th><th>P</th><th>T</th><th>RH</th><th>Wind</th></tr>
         </thead>
         <tbody>
           {cur.samples
@@ -165,14 +224,33 @@ function Soundings({ d, units }: { d: BalloonDetail; units: Units }) {
             .map((s) => (
               <tr key={s[0] + "-" + s[4]}>
                 <td>{fmtAlt(s[0], units)}</td>
-                <td>{fmtTemp(s[1])}</td>
-                <td>{String(windDir(s[2], s[3])).padStart(3, "0")}° {fmtSpeed(Math.hypot(s[2], s[3]), units)}</td>
                 <td>{Math.round(s[4] / 100)}</td>
+                <td>{fmtTemp(s[1])}</td>
+                <td>{s[5] != null ? `${s[5]}%` : "—"}</td>
+                <td>{String(windDir(s[2], s[3])).padStart(3, "0")}° {fmtSpeed(Math.hypot(s[2], s[3]), units)}</td>
               </tr>
             ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+function WeatherAlerts({ p, units }: { p: NonNullable<BalloonDetail["lastPacket"]>; units: Units }) {
+  const load = (p.ice ?? 0) + (p.water ?? 0);
+  const out: { red: boolean; text: string }[] = [];
+  if ((p.precip ?? 0) >= 7.6) out.push({ red: true, text: `Heavy precipitation at balloon · ${(p.precip ?? 0).toFixed(1)} mm/h` });
+  else if ((p.precip ?? 0) >= 2.5) out.push({ red: false, text: `Moderate precipitation at balloon · ${(p.precip ?? 0).toFixed(1)} mm/h` });
+  if ((p.icing ?? 0) >= 2) out.push({ red: (p.icing ?? 0) >= 3, text: `${p.icing === 3 ? "Severe" : "Moderate"} icing conditions` });
+  if (load >= 0.05) out.push({ red: load >= 0.3, text: `Envelope loaded with ${Math.round(load * 1000)} g of ${(p.ice ?? 0) > (p.water ?? 0) ? "ice" : "water"}` });
+  if (p.floor && p.alt < p.floor - 200 && p.status !== "landed" && p.status !== "ascending") out.push({ red: true, text: `Below safe floor (${fmtAlt(p.floor, units)})` });
+  if (!out.length) return null;
+  return (
+    <>
+      {out.map((a) => (
+        <div key={a.text} className={`alert${a.red ? " red" : ""}`}>{a.text}</div>
+      ))}
+    </>
   );
 }
 
@@ -183,6 +261,10 @@ function CommandDesk({
   token,
   setToken,
   onChanged,
+  plannerOpen,
+  setPlannerOpen,
+  showSpaghetti,
+  setShowSpaghetti,
 }: {
   d: BalloonDetail;
   units: Units;
@@ -190,8 +272,14 @@ function CommandDesk({
   token: string;
   setToken: (t: string) => void;
   onChanged: () => Promise<void>;
+  plannerOpen: boolean;
+  setPlannerOpen: (v: boolean) => void;
+  showSpaghetti: boolean;
+  setShowSpaghetti: (v: boolean) => void;
 }) {
   const [vent, setVent] = useState("30");
+  const [aggr, setAggr] = useState(false);
+  const [soundings, setSoundings] = useState<string>(d.state.auto?.soundings == null ? "auto" : String(d.state.auto.soundings));
   const [drop, setDrop] = useState("50");
   const [holdAlt, setHoldAlt] = useState(String(Math.round(toUserAlt(d.state.hold?.target ?? d.state.alt, units) / 100) * 100));
   const [band, setBand] = useState(String(Math.round(toUserAlt(d.state.hold?.band ?? 300, units))));
@@ -246,8 +334,33 @@ function CommandDesk({
         <span className="k">Link · simulated satcom</span>
         <span className="k">next pass {Math.max(0, Math.round((nextPass - now) / 1000))}s</span>
       </div>
+      <div style={{ display: "flex", gap: 6, margin: "8px 0" }}>
+        <button className={`btn${plannerOpen ? " primary" : ""}`} style={{ flex: 1 }} onClick={() => setPlannerOpen(!plannerOpen)}>
+          {plannerOpen ? "CLOSE PATH PLANNER" : "OPEN PATH PLANNER"}
+        </button>
+        <button className={`btn${showSpaghetti ? " primary" : ""}`} onClick={() => setShowSpaghetti(!showSpaghetti)} title="Suggested flights (spaghetti) on the map and planner">
+          SPAGHETTI {showSpaghetti ? "ON" : "OFF"}
+        </button>
+      </div>
       <div className="k" style={{ margin: "8px 0 2px" }}>Altitude · flown / GFS forecast with plan</div>
       <AltitudeChart d={d} units={units} now={now} />
+
+      <div className="k" style={{ margin: "10px 0 4px" }}>Autonomy · mode {(d.lastPacket?.mode ?? "auto").toUpperCase()}</div>
+      <div style={{ display: "flex", gap: 4, marginBottom: 6 }}>
+        <select className="in" value={soundings} onChange={(e) => setSoundings(e.target.value)} aria-label="Soundings per day">
+          <option value="auto">soundings: automatic</option>
+          <option value="2">soundings: 2 / day</option>
+          <option value="1">soundings: 1 / day</option>
+          <option value="0">soundings: none</option>
+        </select>
+        <button
+          className="btn primary"
+          disabled={busy || landed}
+          onClick={() => send({ type: "auto", soundings: soundings === "auto" ? null : Number(soundings) }, "Autonomous flight")}
+        >
+          {d.lastPacket?.mode === "auto" ? "UPDATE" : "RESUME"}
+        </button>
+      </div>
 
       <div className="k" style={{ margin: "10px 0 4px" }}>Quick command</div>
       <div className="grid2" style={{ marginBottom: 6 }}>
@@ -281,17 +394,17 @@ function CommandDesk({
             onClick={() => {
               const a = num(holdAlt, 1, 100000, "Hold altitude");
               const b = num(band, 1, 10000, "Band");
-              if (a && b) send({ type: "hold", altitude: Math.round(fromUserAlt(a, units)), band: Math.round(fromUserAlt(b, units)) }, "Hold");
+              if (a && b) send({ type: "hold", altitude: Math.round(fromUserAlt(a, units)), band: Math.round(fromUserAlt(b, units)), aggressive: aggr }, aggr ? "Manoeuvre" : "Hold");
             }}
           >
             HOLD
           </button>
         </div>
       </div>
+      <label className="k" style={{ display: "flex", gap: 6, alignItems: "center", textTransform: "none", marginBottom: 6 }}>
+        <input type="checkbox" checked={aggr} onChange={(e) => setAggr(e.target.checked)} /> aggressive manoeuvre (tight band, larger vents/drops)
+      </label>
       <div style={{ display: "flex", gap: 6 }}>
-        <button className="btn" style={{ flex: 1 }} disabled={busy || landed || !d.state.hold} onClick={() => send({ type: "release_hold" }, "Release hold")}>
-          RELEASE HOLD
-        </button>
         <button
           className="btn danger"
           style={{ flex: 1 }}
@@ -375,9 +488,13 @@ function describe(c: BalloonDetail["commands"][number]["command"], units: Units)
     case "ballast":
       return `DROP ${c.grams}g`;
     case "hold":
-      return `HOLD ${fmtAlt(c.altitude, units)}`;
+      return `${c.aggressive ? "MANOEUVRE" : "HOLD"} ${fmtAlt(c.altitude, units)}`;
     case "release_hold":
       return "RELEASE HOLD";
+    case "plan":
+      return `PLAN ${c.points.length} pts${c.aggressive ? " · manoeuvre" : ""}`;
+    case "auto":
+      return `AUTONOMY${c.soundings != null ? ` · ${c.soundings}/day` : ""}`;
     case "terminate":
       return "TERMINATE";
   }
