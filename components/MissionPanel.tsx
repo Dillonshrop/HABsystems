@@ -271,14 +271,7 @@ function Mission({ d, units, now, replayT, setReplayT }: { d: BalloonDetail; uni
           </a>
         </div>
       )}
-      {!landed && d.track.length > 1 && (
-        <div style={{ display: "flex", justifyContent: "flex-end", margin: "0 0 6px" }}>
-          <a className="btn" href={`/api/balloon/${d.id}/kml`} download={`${d.id}-flight.kml`} style={{ textDecoration: "none" }} title="The whole flight so far, from launch to the latest fix">
-            DOWNLOAD KML
-          </a>
-        </div>
-      )}
-      {d.track.length > 1 && <Replay d={d} units={units} t={replayT} setT={setReplayT} />}
+      {landed && d.track.length > 1 && <Replay d={d} units={units} t={replayT} setT={setReplayT} />}
       <WeatherAlerts p={p} units={units} />
 
       <div className="mc-hero">
@@ -354,12 +347,28 @@ function Mission({ d, units, now, replayT, setReplayT }: { d: BalloonDetail; uni
         )}
       </div>
 
-      <button className="mc-tech-toggle" onClick={() => setTech(!tech)} aria-expanded={tech}>
+      <button
+        className="mc-tech-toggle"
+        onClick={() => {
+          if (tech && !landed) setReplayT(null); // closing the section ends an in-flight history replay
+          setTech(!tech);
+        }}
+        aria-expanded={tech}
+      >
         <span>Technical details</span>
         <span style={{ transform: tech ? "rotate(180deg)" : "none", transition: "transform .15s" }}>▾</span>
       </button>
       {tech && (
         <div className="mc-tech">
+          {/* In flight, the flight history (scrub back through it) and the KML so far live here, off the main view. */}
+          {!landed && d.track.length > 1 && (
+            <div style={{ margin: "0 0 8px" }}>
+              <Replay d={d} units={units} t={replayT} setT={setReplayT} />
+              <a className="btn" href={`/api/balloon/${d.id}/kml`} download={`${d.id}-flight.kml`} style={{ textDecoration: "none", display: "inline-block" }} title="The whole flight so far, from launch to the latest fix">
+                DOWNLOAD KML
+              </a>
+            </div>
+          )}
           <div className="row"><span className="k">Position</span><span>{fmtLat(p.lat)}, {fmtLat(p.lon)}</span></div>
           <div className="row"><span className="k">Mode</span><span>{(p.mode ?? "auto").toUpperCase()}{s.auto?.band ? ` · band ${(s.auto.band.min / 1000).toFixed(0)}–${(s.auto.band.max / 1000).toFixed(0)} km` : ""}</span></div>
           {p.floor ? <div className="row"><span className="k">Safe floor</span><span>{fmtAlt(p.floor, units)}</span></div> : null}
