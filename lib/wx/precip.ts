@@ -2,7 +2,7 @@ import { getStore } from "../store";
 import { fetchPrecip, PRED_FORECAST_HOURS, RateLimited } from "../wind/openmeteo";
 
 /**
- * Model precipitation for the planner's time scrubber, on fixed global tiles (20° × 30°, 1.5° spacing)
+ * Model precipitation for the planner's time scrubber, on fixed global tiles (20° × 30°, 2° spacing)
  * so the map can draw every tile in view:
  * ECMWF IFS everywhere, plus HRRR over CONUS (the client uses HRRR where it has data for the hour and
  * ECMWF beyond HRRR's run length or outside the US). Windows are snapped to a fixed grid so every
@@ -11,9 +11,19 @@ import { fetchPrecip, PRED_FORECAST_HOURS, RateLimited } from "../wind/openmeteo
 
 export const WIN_LAT = 10; // tile half-height, degrees
 export const WIN_LON = 15; // tile half-width, degrees
-export const WIN_STEP = 1.5; // degrees between points (15 × 21 = 315 points a tile)
+export const WIN_STEP = 2; // degrees between points (11 × 16 = 176 points a tile)
 const REFRESH_MS = 4 * 3600_000;
-const CONUS = { s: 24, n: 50, w: -125, e: -67 }; // safely inside the HRRR domain
+/**
+ * Inside the HRRR grid (a Lambert-conformal box whose corners are roughly SW 21.1N 122.7W, NW 47.8N 134.1W,
+ * NE 47.8N 60.9W, SE 21.1N 72.7W), with a 1° margin.
+ */
+function inHrrr(lat: number, lon: number) {
+  if (lat < 24.5 || lat > 46.8) return false;
+  const f = (lat - 21.1) / (47.8 - 21.1);
+  const west = -122.7 + f * (-134.1 + 122.7);
+  const east = -72.7 + f * (-60.9 + 72.7);
+  return lon > west + 1 && lon < east - 1;
+}
 
 export interface PrecipGrid {
   model: string;
@@ -56,10 +66,25 @@ async function grid(model: string, lats: number[], lons: number[], keep: (lat: n
     }),
   );
   if (!pts.length) return null;
-  const { times, values } = await fetchPrecip(pts, model, PRED_FORECAST_HOURS);
+  // Some cells have no data for a model (HRRR has scattered gaps): one such point fails the whole request,
+  // so split the batch and retry the halves, dropping only the points that have no data.
+  let times: number[] = [];
+  const fetchSplit = async (list: number[]): Promise<((number | null)[] | null)[]> => {
+    try {
+      const r = await fetchPrecip(list.map((k) => pts[k]), model, PRED_FORECAST_HOURS);
+      if (r.times.length > times.length) times = r.times;
+      return r.values;
+    } catch (e) {
+      if (e instanceof RateLimited || !/No data/i.test((e as Error).message)) throw e;
+      if (list.length === 1) return [null];
+      const mid = list.length >> 1;
+      return [...(await fetchSplit(list.slice(0, mid))), ...(await fetchSplit(list.slice(mid)))];
+    }
+  };
+  const values = await fetchSplit(pts.map((_, k) => k));
   const v = times.map(() => new Array<number>(lats.length * lons.length).fill(-1));
   values.forEach((series, k) =>
-    series.forEach((x, ti) => {
+    series?.forEach((x, ti) => {
       if (x != null && ti < v.length) v[ti][idx[k]] = Math.round(x * 10);
     }),
   );
@@ -80,12 +105,13 @@ export async function precipWindow(lat: number, lon: number): Promise<PrecipWind
   const lons: number[] = [];
   for (let la = c.lat - WIN_LAT; la <= c.lat + WIN_LAT + 1e-9; la += WIN_STEP) if (Math.abs(la) <= 85) lats.push(+la.toFixed(2));
   for (let lo = c.lon - WIN_LON; lo <= c.lon + WIN_LON + 1e-9; lo += WIN_STEP) lons.push(+lo.toFixed(2));
-  const inUS = (la: number, lo: number) => la >= CONUS.s && la <= CONUS.n && lo >= CONUS.w && lo <= CONUS.e;
-  const next: PrecipWindow = { key: c.key, lat: c.lat, lon: c.lon, fetchedAt: Date.now(), ecmwf: w?.ecmwf ?? null, hrrr: w?.hrrr ?? null };
+  // A pending window keeps the part it already has (ECMWF) and only fetches what's missing.
+  const resume = !!w?.pending && !!w.ecmwf && Date.now() - w.fetchedAt < REFRESH_MS;
+  const next: PrecipWindow = { key: c.key, lat: c.lat, lon: c.lon, fetchedAt: resume ? w!.fetchedAt : Date.now(), ecmwf: w?.ecmwf ?? null, hrrr: w?.hrrr ?? null };
   try {
-    next.ecmwf = await grid("ecmwf_ifs025", lats, lons, () => true);
+    if (!resume) next.ecmwf = await grid("ecmwf_ifs025", lats, lons, () => true);
     try {
-      next.hrrr = await grid("ncep_hrrr_conus", lats, lons, inUS);
+      next.hrrr = await grid("ncep_hrrr_conus", lats, lons, inHrrr);
     } catch (e) {
       if (e instanceof RateLimited) throw e;
       next.hrrr = null; // e.g. points just outside the HRRR grid: ECMWF covers them

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { altUnit, fmtAlt, fromUserAlt, type Units } from "@/lib/ui/format";
 import type { BalloonRecord } from "@/lib/store/types";
 import type { Site } from "./MenuDrawer";
@@ -25,6 +25,21 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
   const [launchAt, setLaunchAt] = useState(""); // datetime-local, UTC; empty = now
   const [horizonH, setHorizonH] = useState("72");
   const [predicting, setPredicting] = useState(false);
+  // Free-text lat/lon (so "-" or "35." can be typed); synced when the point changes from the map or a site.
+  const [latText, setLatText] = useState("");
+  const [lonText, setLonText] = useState("");
+  useEffect(() => {
+    if (point && Number(latText) !== point[0]) setLatText(String(point[0]));
+    if (point && Number(lonText) !== point[1]) setLonText(String(point[1]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [point]);
+  const editLatLon = (la: string, lo: string) => {
+    setLatText(la);
+    setLonText(lo);
+    const a = Number(la);
+    const b = Number(lo);
+    if (la.trim() && lo.trim() && Number.isFinite(a) && Number.isFinite(b) && Math.abs(a) <= 85 && Math.abs(b) <= 180) setPoint([a, b]);
+  };
   const [site, setSite] = useState("");
   const [freeLift, setFreeLift] = useState("25");
   const [ballast, setBallast] = useState("4.0");
@@ -161,11 +176,11 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
       <div className="grid2" style={{ marginBottom: 8 }}>
         <div className="field">
           <span className="k">Lat</span>
-          <input className="in" value={point?.[0] ?? ""} onChange={(e) => setPoint([Number(e.target.value), point?.[1] ?? 0])} />
+          <input className="in" value={latText} onChange={(e) => editLatLon(e.target.value, lonText)} />
         </div>
         <div className="field">
           <span className="k">Lon</span>
-          <input className="in" value={point?.[1] ?? ""} onChange={(e) => setPoint([point?.[0] ?? 0, Number(e.target.value)])} />
+          <input className="in" value={lonText} onChange={(e) => editLatLon(latText, e.target.value)} />
         </div>
       </div>
 
@@ -260,8 +275,9 @@ function PreviewSummary({ rec, units, plannerOpen, setPlannerOpen, onClear }: { 
   const p = rec.prediction!;
   const path = p.path;
   const t0 = rec.state.t;
-  const top = path.reduce((m, q) => Math.max(m, q[3]), 0);
-  const floatAt = path.find((q, i) => i > 0 && q[3] > 0.95 * top);
+  // Float: the first point after the climb where the vertical rate drops below 0.3 m/s.
+  const floatAt = path.find((q, i) => i > 0 && q[3] > 5000 && Math.abs(q[3] - path[i - 1][3]) / Math.max(1, (q[0] - path[i - 1][0]) / 1000) < 0.3);
+  const top = floatAt ? floatAt[3] : path.reduce((m, q) => Math.max(m, q[3]), 0);
   const last = path[path.length - 1];
   const dips = p.suggestions.filter((s) => (s.kind ?? "dips") === "dips").length;
   return (
