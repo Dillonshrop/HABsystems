@@ -178,7 +178,7 @@ function Data() {
     <div>
       <div className="k" style={{ marginBottom: 6 }}>Live KML network link</div>
       <div style={{ color: "var(--dim)", lineHeight: 1.5, marginBottom: 8 }}>
-        Open in Google Earth: every balloon&apos;s position, flown path and GFS forecast, refreshed each minute.
+        Open in Google Earth: every balloon&apos;s position, flown path and forecast (HRRR→ECMWF), refreshed each minute.
       </div>
       <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
         <a className="btn primary" href="/api/kml/live" download="hab-fleet-live.kml" style={{ textDecoration: "none" }}>DOWNLOAD NETWORK LINK</a>

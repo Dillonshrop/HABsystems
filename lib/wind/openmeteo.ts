@@ -1,4 +1,4 @@
-import { GLOBAL_MODELS, LEVELS, modelsFor, PREDICTION_MODEL, type ModelDef } from "./models";
+import { GLOBAL_MODELS, LEVELS, modelsFor, PRED_LEVELS, predChainFor, PREDICTION_MODEL, type ModelDef } from "./models";
 
 const WX_LEVELS = LEVELS.filter((l) => l >= 200); // where cloud and precipitation happen
 import type { WindNode } from "./types";
@@ -8,7 +8,7 @@ const BASE = KEY ? "https://customer-api.open-meteo.com" : "https://api.open-met
 const BATCH = 40;
 
 export type NodeKind = "truth" | "pred" | "sugg";
-/** truth: multi-model actual winds; pred: GFS forecast (prediction and suggestions); sugg: winds-only GFS (unused). */
+/** truth: multi-model actual winds; pred: HRRR→ECMWF forecast (prediction and suggestions); sugg: unused. */
 export const GRID = { truth: 1, pred: 3, sugg: 3 } as const; // degrees
 export const PRED_FORECAST_HOURS = 123; // up to a 120 h prediction horizon
 
@@ -63,13 +63,13 @@ interface OMLocation {
 
 /**
  * Fetch grid nodes. Truth nodes get every global model plus any regional model covering them
- * (for the multi-model median); prediction nodes get GFS only.
+ * (for the multi-model median); forecast nodes get the HRRR→ECMWF chain merged into one series.
  */
 export async function fetchNodes(keys: string[]): Promise<WindNode[]> {
   const groups = new Map<string, { models: ModelDef[]; keys: string[] }>();
   for (const key of keys) {
     const { kind, lat, lon } = parseKey(key);
-    const models = kind === "truth" ? modelsFor(lat, lon) : [PREDICTION_MODEL];
+    const models = kind === "truth" ? modelsFor(lat, lon) : predChainFor(lat, lon);
     const sig = `${kind}|${models.map((m) => m.id).join(",")}`;
     if (!groups.has(sig)) groups.set(sig, { models, keys: [] });
     groups.get(sig)!.keys.push(key);
@@ -80,8 +80,10 @@ export async function fetchNodes(keys: string[]): Promise<WindNode[]> {
   try {
     for (const [sig, g] of groups) {
       const kind = sig.split("|")[0] as NodeKind;
-      for (let i = 0; i < g.keys.length; i += BATCH) {
-        const batch = g.keys.slice(i, i + BATCH).map(parseKey);
+      // Forecast batches make one request per chain model, so they're smaller to fit the per-minute budget.
+      const size = kind === "truth" ? BATCH : 15;
+      for (let i = 0; i < g.keys.length; i += size) {
+        const batch = g.keys.slice(i, i + size).map(parseKey);
         out.push(...(await fetchBatch(kind, batch, g.models)));
       }
     }
@@ -117,13 +119,14 @@ async function getLocations(url: string, weight: number) {
  * then the other models with wind only.
  */
 async function fetchBatch(kind: NodeKind, pts: { lat: number; lon: number }[], models: ModelDef[]) {
+  if (kind !== "truth") return fetchChainBatch(kind, pts, models);
   const gfs = GLOBAL_MODELS[0];
   const others = models.filter((m) => m.id !== gfs.id);
   const windVars = LEVELS.flatMap((l) => [`wind_speed_${l}hPa`, `wind_direction_${l}hPa`]);
   const thermoVars = LEVELS.flatMap((l) => [`temperature_${l}hPa`, `geopotential_height_${l}hPa`]);
   // Humidity and cloud only where weather happens (troposphere / lower stratosphere).
-  const moistVars = kind === "sugg" ? [] : WX_LEVELS.flatMap((l) => [`relative_humidity_${l}hPa`, `cloud_cover_${l}hPa`]);
-  const surfaceVars = kind === "sugg" ? [] : ["precipitation", "cape"];
+  const moistVars = WX_LEVELS.flatMap((l) => [`relative_humidity_${l}hPa`, `cloud_cover_${l}hPa`]);
+  const surfaceVars = ["precipitation", "cape"];
   const gfsVars = [...windVars, ...thermoVars, ...moistVars, ...surfaceVars];
   const w = (n: number) => pts.length * Math.ceil(n / 10);
 
@@ -185,14 +188,10 @@ async function fetchBatch(kind: NodeKind, pts: { lat: number; lon: number }[], m
       levels: LEVELS,
       gph: byTime(levelSeries(gloc.hourly, "geopotential_height", ""), Math.round),
       temp: byTime(levelSeries(gloc.hourly, "temperature", ""), (x) => Math.round((x + 273.15) * 10) / 10),
-      ...(kind === "sugg"
-        ? {}
-        : {
-            rh: byTime(levelSeries(gloc.hourly, "relative_humidity", ""), Math.round),
-            cloud: byTime(levelSeries(gloc.hourly, "cloud_cover", ""), Math.round),
-            precip: times.map((_, ti) => round1(gloc.hourly.precipitation?.[ti])),
-            cape: times.map((_, ti) => (gloc.hourly.cape?.[ti] == null ? null : Math.round(gloc.hourly.cape[ti] as number))),
-          }),
+      rh: byTime(levelSeries(gloc.hourly, "relative_humidity", ""), Math.round),
+      cloud: byTime(levelSeries(gloc.hourly, "cloud_cover", ""), Math.round),
+      precip: times.map((_, ti) => round1(gloc.hourly.precipitation?.[ti])),
+      cape: times.map((_, ti) => (gloc.hourly.cape?.[ti] == null ? null : Math.round(gloc.hourly.cape[ti] as number))),
       models: modelsOut,
     };
   });
@@ -248,3 +247,123 @@ export async function fetchElevations(pts: { lat: number; lon: number }[]): Prom
   return out;
 }
 
+
+type Grid = (number | null)[][]; // [time][level over LEVELS]
+const BLEND_H = 6; // hours over which a higher-priority model hands over to the next at the end of its run
+
+/** Fill gaps between published levels (e.g. 70 hPa between 100 and 50) linearly in log-pressure. */
+function fillLevels(g: Grid) {
+  const lp = LEVELS.map((l) => Math.log(l));
+  for (const row of g) {
+    for (let li = 0; li < row.length; li++) {
+      if (row[li] != null) continue;
+      let a = li - 1;
+      while (a >= 0 && row[a] == null) a--;
+      let b = li + 1;
+      while (b < row.length && row[b] == null) b++;
+      if (a < 0 || b >= row.length) continue;
+      const f = (lp[li] - lp[a]) / (lp[b] - lp[a]);
+      row[li] = Math.round(((row[a] as number) + f * ((row[b] as number) - (row[a] as number))) * 10) / 10;
+    }
+  }
+  return g;
+}
+
+/**
+ * Forecast nodes: one request per model in the chain (each asking only for the levels it publishes),
+ * then a per-hour, per-level merge taking the first model in priority order that has a value: HRRR for
+ * as long as its run goes (inside its domain), ECMWF after that and everywhere else.
+ */
+async function fetchChainBatch(kind: NodeKind, pts: { lat: number; lon: number }[], models: ModelDef[]) {
+  const w = (n: number) => pts.length * Math.ceil(n / 10);
+  const per: { locs: OMLocation[] }[] = [];
+  for (const m of models) {
+    const lv = PRED_LEVELS[m.id] ?? LEVELS;
+    const vars = [
+      ...lv.flatMap((l) => [`wind_speed_${l}hPa`, `wind_direction_${l}hPa`, `temperature_${l}hPa`, `geopotential_height_${l}hPa`]),
+      ...lv.filter((l) => l >= 200).flatMap((l) => [`relative_humidity_${l}hPa`, `cloud_cover_${l}hPa`]),
+      "precipitation",
+      "cape",
+    ];
+    per.push({ locs: await getLocations(buildUrl(pts, [m], vars, kind), w(vars.length)) });
+  }
+  const now = Date.now();
+  const base = per[per.length - 1].locs; // the global model sets the time axis
+  return base.map((bloc, idx): WindNode => {
+    const times = bloc.hourly.time;
+    const nT = times.length;
+    const empty = (): Grid => times.map(() => LEVELS.map(() => null));
+    const fields = ["u", "v", "T", "z", "rh", "cloud"] as const;
+    const merged: Record<(typeof fields)[number], Grid> = { u: empty(), v: empty(), T: empty(), z: empty(), rh: empty(), cloud: empty() };
+    const precip: (number | null)[] = times.map(() => null);
+    const cape: (number | null)[] = times.map(() => null);
+    // Lowest priority first; each higher model overwrites where it has data, easing in over the last
+    // hours of its run so the hand-over (e.g. HRRR's end at +18/48 h) has no step.
+    for (const { locs } of [...per].reverse()) {
+      const h = locs[idx]?.hourly;
+      if (!h) continue;
+      const tIndex = new Map(h.time.map((t, i) => [t, i]));
+      const g: Record<(typeof fields)[number], Grid> = { u: empty(), v: empty(), T: empty(), z: empty(), rh: empty(), cloud: empty() };
+      const gp: (number | null)[] = times.map(() => null);
+      const gc: (number | null)[] = times.map(() => null);
+      for (let ti = 0; ti < nT; ti++) {
+        const hi = tIndex.get(times[ti]);
+        if (hi === undefined) continue;
+        LEVELS.forEach((l, li) => {
+          const sp = h[`wind_speed_${l}hPa`]?.[hi];
+          const dir = h[`wind_direction_${l}hPa`]?.[hi];
+          if (sp != null && dir != null) {
+            const rad = (dir * Math.PI) / 180; // meteorological: direction the wind comes FROM
+            g.u[ti][li] = round1(-sp * Math.sin(rad));
+            g.v[ti][li] = round1(-sp * Math.cos(rad));
+          }
+          const T = h[`temperature_${l}hPa`]?.[hi];
+          if (T != null) g.T[ti][li] = Math.round((T + 273.15) * 10) / 10;
+          const z = h[`geopotential_height_${l}hPa`]?.[hi];
+          if (z != null) g.z[ti][li] = Math.round(z);
+          const rh = h[`relative_humidity_${l}hPa`]?.[hi];
+          if (rh != null) g.rh[ti][li] = Math.round(rh);
+          const cl = h[`cloud_cover_${l}hPa`]?.[hi];
+          if (cl != null) g.cloud[ti][li] = Math.round(cl);
+        });
+        gp[ti] = h.precipitation?.[hi] ?? null;
+        gc[ti] = h.cape?.[hi] ?? null;
+      }
+      for (const k of ["u", "v", "T", "z"] as const) fillLevels(g[k]);
+      let last = -1;
+      g.u.forEach((row, ti) => row.some((x) => x != null) && (last = ti));
+      const weight = (ti: number) => Math.min(1, (last - ti + 1) / BLEND_H);
+      const mix = (lo: number | null, hi: number | null, ti: number) =>
+        hi == null ? lo : lo == null ? hi : lo + weight(ti) * (hi - lo);
+      for (const k of fields) {
+        for (let ti = 0; ti < nT; ti++) for (let li = 0; li < LEVELS.length; li++) {
+          const x = mix(merged[k][ti][li], g[k][ti][li], ti);
+          merged[k][ti][li] = x == null ? null : k === "u" || k === "v" || k === "T" ? Math.round(x * 10) / 10 : Math.round(x);
+        }
+      }
+      for (let ti = 0; ti < nT; ti++) {
+        precip[ti] = round1(mix(precip[ti], gp[ti], ti));
+        const c = mix(cape[ti], gc[ti], ti);
+        cape[ti] = c == null ? null : Math.round(c);
+      }
+    }
+    const p = pts[idx];
+    return {
+      key: nodeKey(kind, p.lat, p.lon),
+      kind,
+      lat: p.lat,
+      lon: p.lon,
+      fetchedAt: now,
+      times,
+      levels: LEVELS,
+      gph: merged.z,
+      temp: merged.T,
+      rh: merged.rh,
+      cloud: merged.cloud,
+      precip,
+      cape,
+      models: { [PREDICTION_MODEL.id]: { u: merged.u, v: merged.v } },
+      sources: models.map((m) => m.id),
+    };
+  });
+}

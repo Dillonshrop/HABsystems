@@ -21,4 +21,5 @@ export interface WindNode {
   precip?: (number | null)[]; // mm/h surface precipitation per time, from GFS
   cape?: (number | null)[]; // J/kg per time, from GFS
   models: Record<string, ModelSeries>;
+  sources?: string[]; // forecast nodes: the model chain merged into models[PREDICTION_MODEL.id], priority first
 }

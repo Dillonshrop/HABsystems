@@ -29,7 +29,24 @@ export const REGIONAL_MODELS: ModelDef[] = [
   { id: "jma_msm", meta: "jma_msm", label: "JMA-MSM", bounds: [23, 47, 121, 149] },
 ];
 
-export const PREDICTION_MODEL = GLOBAL_MODELS[0]; // GFS drives forecast + spaghetti
+/**
+ * Forecast (prediction, safe floor, planner winds, suggestions): HRRR where it covers the point and its
+ * run reaches, ECMWF beyond and everywhere else, merged per hour and level into one series under this id.
+ */
+export const PREDICTION_MODEL: ModelDef = { id: "hrrr_ecmwf", meta: "ecmwf_ifs025", label: "HRRR→ECMWF" };
+/** The forecast chain, highest priority first (regional models only where their bounds cover the node). */
+export const PRED_CHAIN: ModelDef[] = [REGIONAL_MODELS[0], GLOBAL_MODELS[1]];
+/** Pressure levels each chain model actually publishes on Open-Meteo; the rest are filled in log-pressure. */
+export const PRED_LEVELS: Record<string, number[]> = {
+  ncep_hrrr_conus: LEVELS.filter((l) => l >= 50 && l !== 70),
+  ecmwf_ifs025: LEVELS.filter((l) => l !== 70 && l !== 30 && l !== 20),
+};
+/** Model whose run cadence decides when forecast nodes are refetched. */
+export const PRED_RUN_MODEL = GLOBAL_MODELS[1].id;
+
+export function predChainFor(lat: number, lon: number): ModelDef[] {
+  return PRED_CHAIN.filter((m) => !m.bounds || (lat >= m.bounds[0] && lat <= m.bounds[1] && lon >= m.bounds[2] && lon <= m.bounds[3]));
+}
 
 export const ALL_MODELS = [...GLOBAL_MODELS, ...REGIONAL_MODELS];
 

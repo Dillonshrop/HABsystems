@@ -99,7 +99,8 @@ function nodeLevels(node: WindNode, tSec: number, blend: Blend): LevelVals[] {
         v = median(vs);
       }
     } else {
-      const m = node.models[blend];
+      // A node from before a model change still serves (with whatever it has) until it is refetched.
+      const m = node.models[blend] ?? Object.values(node.models)[0];
       if (m) {
         u = lerpT(m.u, i, f, li);
         v = lerpT(m.v, i, f, li);
@@ -118,12 +119,13 @@ export class WindField {
    * Make sure every key is loaded, fresh (fetched after minFetchedAt) and covers time tMs.
    * Memory first, then the store (another instance may already have refreshed it), then Open-Meteo.
    */
-  async ensure(keys: string[], tMs: number, opts: { minFetchedAt?: number } = {}) {
+  async ensure(keys: string[], tMs: number, opts: { minFetchedAt?: number; model?: string } = {}) {
     const tSec = tMs / 1000;
     const stale = (n: WindNode | undefined) =>
       !n ||
       !n.times.length ||
       (opts.minFetchedAt !== undefined && n.fetchedAt < opts.minFetchedAt) ||
+      (opts.model !== undefined && !n.models[opts.model]) ||
       tSec < n.times[0] - 3600 ||
       tSec > n.times[n.times.length - 1] + 1800;
 

@@ -30,7 +30,7 @@ import {
   type TrackPoint,
 } from "../store";
 import { WindField, sharedField } from "../wind/field";
-import { ALL_MODELS, GLOBAL_MODELS, PREDICTION_MODEL } from "../wind/models";
+import { ALL_MODELS, GLOBAL_MODELS, PRED_RUN_MODEL, PREDICTION_MODEL } from "../wind/models";
 import { fetchElevation, fetchElevations, fetchModelRuns, fetchNodes } from "../wind/openmeteo";
 import { safeFloor, wxAt, type Wx } from "../wx/hazards";
 import { dbzToRate, radarDbz } from "../wx/radar";
@@ -416,7 +416,7 @@ async function floorAlong(path: PathPoint[], field: WindField, model: string): P
  * GFS winds. Two sets: "dips" with the autonomous sounding dips (at least one a day unless soundings are
  * switched off), and "fixed" holding the altitude. These are the paths the operator can pick from.
  */
-async function suggest(rec: BalloonRecord, field: WindField, end: number, model: string, opts: { minFetchedAt?: number }): Promise<Suggestion[]> {
+async function suggest(rec: BalloonRecord, field: WindField, end: number, model: string, opts: { minFetchedAt?: number; model?: string }): Promise<Suggestion[]> {
   const s0 = rec.state;
   const start = s0.t;
   const band = s0.auto?.band ?? null;
@@ -494,8 +494,8 @@ async function predict(
   withSuggestions: boolean,
 ): Promise<Prediction> {
   const model = PREDICTION_MODEL.id;
-  // Forecast nodes are refetched every other GFS run (12 h): halves Open-Meteo usage for a few hours' staleness.
-  const opts = gfsRun ? { minFetchedAt: gfsRun - 6 * H - 30 * MIN } : {};
+  // Forecast nodes are refetched every other ECMWF run (12 h): halves Open-Meteo usage for a few hours' staleness.
+  const opts = { model, ...(gfsRun ? { minFetchedAt: gfsRun - 6 * H - 30 * MIN } : {}) };
   const horizonH = rec.horizonH ?? DEFAULT_HORIZON_H;
   const start = rec.state.t;
   const end = start + horizonH * H;
@@ -561,7 +561,7 @@ async function repredict(
     if (r.state.status === "landed") continue;
     if (Date.now() > deadline) break;
     try {
-      r.prediction = await predict(r, field, queued, runs[PREDICTION_MODEL.id] ?? null, withSuggestions);
+      r.prediction = await predict(r, field, queued, runs[PRED_RUN_MODEL] ?? null, withSuggestions);
       n++;
     } catch (e) {
       console.error(`prediction failed for ${r.id}:`, (e as Error).message);
@@ -664,7 +664,7 @@ async function buildLaunch(input: LaunchInput, id: string, t: number, kind: "tru
   const ground = await terrain(lat, lon);
   const field = sharedField();
   try {
-    await field.ensure(field.keysFor(kind, lat, lon), t);
+    await field.ensure(field.keysFor(kind, lat, lon), t, kind === "pred" ? { model: PREDICTION_MODEL.id } : {});
   } catch (e) {
     console.error("launch wind fetch failed:", (e as Error).message);
   }
@@ -717,7 +717,7 @@ export async function previewLaunch(input: LaunchInput & { launchAt?: number; ho
   const { rec, field } = await buildLaunch(input, "PREVIEW", Math.max(now, t), "pred");
   rec.horizonH = Math.round(num(input.horizonH, 6, 120, DEFAULT_HORIZON_H));
   const runs = (await getStore().getMeta<Record<string, number>>("model_runs")) ?? {};
-  rec.prediction = await predict(rec, field, [], runs[PREDICTION_MODEL.id] ?? null, true);
+  rec.prediction = await predict(rec, field, [], runs[PRED_RUN_MODEL] ?? null, true);
   return rec;
 }
 

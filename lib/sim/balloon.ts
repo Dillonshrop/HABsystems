@@ -350,7 +350,7 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
   const manual = s.plan?.source === "manual";
   const floor = manual ? -Infinity : (s.floor ?? s.ground + 1500);
   const loading = (s.ice ?? 0) + (s.water ?? 0);
-  if (!manual && (s.alt < floor - 200 && s.vz < -0.3) || (loading > 0.05 && s.vz < -2.5 && s.alt < floor + 3000)) {
+  if (!manual && ((s.alt < floor - 200 && s.vz < -0.3) || (loading > 0.05 && s.vz < -2.5 && s.alt < floor + 3000))) {
     if (s.ballastQueue < 0.02 && s.ventRemaining <= 0) ballast(0.04);
     return;
   }
@@ -366,6 +366,24 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
   const slope = (ahead - target) / 300;
   const err = s.alt - target;
   const aggr = plan.aggressive;
+
+  if (manual) {
+    // Operator plan: track the schedule with both valve and ballast, whatever the leg. The error is
+    // projected a few minutes ahead (the balloon responds slowly as its gas temperature settles), so a
+    // fast climb is braked before it overshoots the level-off and a fast fall is caught before the bottom.
+    const band = aggr ? Math.min(plan.band, 250) : Math.min(plan.band, 600);
+    const projected = err + (s.vz - slope) * 180;
+    const desired = Math.max(-3, Math.min(3, slope - Math.max(-1.5, Math.min(1.5, err / 1200))));
+    const dv = desired - s.vz;
+    const cool = aggr ? 45 : 90;
+    if (Math.abs(projected) < band && Math.abs(dv) < 0.35) return;
+    if (dv > 0.25 && projected < -band / 2 && since(s.lastBallastAt) >= cool) {
+      ballast(Math.max(0.004, Math.min(aggr ? 0.1 : 0.06, 0.03 * dv)));
+    } else if (dv < -0.25 && projected > band / 2 && since(s.lastVentAt) >= cool) {
+      vent(Math.max(2, Math.min(aggr ? 40 : 25, 8 * -dv)));
+    }
+    return;
+  }
 
   if (Math.abs(slope) > 0.1 || Math.abs(err) > 4000) {
     // Transit: track a vertical rate toward the schedule. Pulses are proportional to the rate error

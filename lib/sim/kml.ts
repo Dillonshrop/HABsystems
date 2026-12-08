@@ -127,7 +127,7 @@ export function fleetKml(recs: BalloonRecord[], tracks: TrackPoint[]): string {
         <styleUrl>#${s.status === "landed" ? "landed" : "balloon"}</styleUrl>
         <description><![CDATA[${desc}]]></description>
         <Point><altitudeMode>absolute</altitudeMode><coordinates>${coord(flown[flown.length - 1])}</coordinates></Point>
-      </Placemark>${line(flown, s.status === "landed" ? "flownLanded" : "flown", "Flown path")}${line(fc, "forecast", "GFS forecast")}
+      </Placemark>${line(flown, s.status === "landed" ? "flownLanded" : "flown", "Flown path")}${line(fc, "forecast", "Forecast (HRRR→ECMWF)")}
     </Folder>`;
   });
   return `<?xml version="1.0" encoding="UTF-8"?>

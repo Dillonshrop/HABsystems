@@ -173,7 +173,7 @@ export default function LaunchPanel(props: Props) {
         <button className="btn ghost" onClick={onClose} aria-label="Close">x</button>
       </div>
       <div className="k" style={{ margin: "4px 0 12px", textTransform: "none" }}>
-        Pick a saved site or click the map. Predict first to see the GFS track and the trajectories you could take; LAUNCH NOW releases the balloon on live model winds and it takes over autonomously at float.
+        Pick a saved site or click the map. Predict first to see the forecast track (HRRR, then ECMWF) and the trajectories you could take; LAUNCH NOW releases the balloon on live model winds and it takes over autonomously at float.
       </div>
 
       <div className="field" style={{ marginBottom: 8 }}>
@@ -299,7 +299,7 @@ function PreviewSummary({ rec, units, plannerOpen, setPlannerOpen, onClear }: { 
   return (
     <div className="box" style={{ marginBottom: 6, lineHeight: 1.6 }}>
       <div className="k" style={{ textTransform: "none" }}>
-        Launch {new Date(t0).toISOString().slice(5, 16).replace("T", " ")}Z · GFS · {p.horizonH} h
+        Launch {new Date(t0).toISOString().slice(5, 16).replace("T", " ")}Z · HRRR→ECMWF · {p.horizonH} h
       </div>
       <div>Float ≈ {fmtAlt(top, units)}{floatAt ? ` after ${((floatAt[0] - t0) / 3600_000).toFixed(1)} h` : ""}</div>
       <div>End {last[1].toFixed(1)}°, {last[2].toFixed(1)}° at {fmtAlt(last[3], units)}{rec.state.status === "landed" ? " (landed)" : ""}</div>

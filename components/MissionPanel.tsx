@@ -211,7 +211,7 @@ function Soundings({ d, units }: { d: BalloonDetail; units: Units }) {
         <button className="btn" style={{ position: "absolute", left: 30, top: 8, padding: "2px 6px" }} onClick={() => setBig(true)} title="Enlarge">⤢</button>
       </div>
       <div className="k" style={{ textTransform: "none", marginTop: 4, lineHeight: 1.5 }}>
-        <span style={{ color: "#e05d5d" }}>━</span> T <span style={{ color: "#5fd37a" }}>━</span> Td (solid measured, dashed GFS below the balloon) ·{" "}
+        <span style={{ color: "#e05d5d" }}>━</span> T <span style={{ color: "#5fd37a" }}>━</span> Td (solid measured, dashed forecast below the balloon) ·{" "}
         <span style={{ color: "#e8eef3" }}>┅</span> surface parcel · <span style={{ color: "#e05d5d" }}>■</span> CAPE <span style={{ color: "#6a9be6" }}>■</span> CIN
         {parcel ? ` · CAPE ${parcel.cape} · CIN ${parcel.cin} J/kg` : ""}
       </div>
@@ -356,7 +356,7 @@ function CommandDesk({
           SPAGHETTI {showSpaghetti ? "ON" : "OFF"}
         </button>
       </div>
-      <div className="k" style={{ margin: "8px 0 2px" }}>Altitude · flown / GFS forecast with plan</div>
+      <div className="k" style={{ margin: "8px 0 2px" }}>Altitude · flown / forecast with plan</div>
       <AltitudeChart d={d} units={units} now={now} />
 
       <div className="k" style={{ margin: "10px 0 4px" }}>Autonomy · mode {(d.lastPacket?.mode ?? "auto").toUpperCase()}</div>

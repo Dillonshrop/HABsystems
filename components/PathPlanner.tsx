@@ -8,13 +8,13 @@ import { solarElevation } from "@/lib/sim/solar";
 
 /**
  * Altitude-vs-time flight planner (wide sheet over the map).
- * - Flown altitude (yellow), GFS forecast with the active plan (white), the active plan (cyan).
+ * - Flown altitude (yellow), HRRR→ECMWF forecast with the active plan (white), the active plan (cyan).
  * - Suggested flights (green) when spaghetti is on: click one to highlight it on the map, then
  *   "Use path" to load it into the editor.
  * - Editor: drag points, click empty space to add, double-click a point to delete. Accept uplinks it
  *   as the balloon's flight plan (optionally as an aggressive manoeuvre).
  * - Safe floor (red): automatic from forecast weather and terrain; edit and save to override.
- * - Hover anywhere: the GFS wind profile at that time (panel on the right, same altitude axis) with the
+ * - Hover anywhere: the forecast wind profile at that time (panel on the right, same altitude axis) with the
  *   speed and direction at the hovered altitude. Click (view mode) or drag the slider to scrub time: the
  *   map shows where the balloon and suggestions would be then, with model precipitation if enabled.
  */
@@ -484,7 +484,7 @@ export default function PathPlanner(p: Props) {
 
       <div className="planner-foot">
         <span><i style={{ background: "#e9d23b" }} /> flown</span>
-        <span><i style={{ background: "#e8eef3" }} /> GFS forecast</span>
+        <span><i style={{ background: "#e8eef3" }} /> forecast (HRRR→ECMWF)</span>
         <span><i style={{ background: "#7fc8ff" }} /> active plan</span>
         <span><i style={{ background: "#e05d5d" }} /> safe floor {d.floorOverride?.length ? "(operator)" : "(auto)"}</span>
         <span><i style={{ background: "#03070f", height: 8, border: "1px solid #22344a" }} /> local night</span>
@@ -515,7 +515,7 @@ function interpAt(s: AltPoint[], t: number) {
 }
 
 /**
- * GFS wind profile at the forecast position for time t, on the planner's altitude axis: speed (blue),
+ * Forecast (HRRR→ECMWF) wind profile at the forecast position for time t, on the planner's altitude axis: speed (blue),
  * direction (amber, 0–360° across the panel), a line at the hovered altitude and a compass arrow showing
  * where the wind would carry the balloon there.
  */
