@@ -102,6 +102,12 @@ table.wind th:first-child, table.wind td:first-child { text-align: left; }
 .layerbar button:hover { color: var(--hi); }
 .layerbar button.on { color: var(--green); background: rgba(95, 211, 122, 0.1); }
 .layerbar .sep-v { width: 1px; align-self: stretch; background: var(--line2); }
+.multi-planner { left: 0; }
+.multi-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 4px; }
+.multi-item { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line2); border-left-width: 3px; padding: 2px 2px 2px 8px; font-size: 11px; }
+.follow-chip { position: absolute; top: 76px; transform: translateX(-50%); z-index: 900; background: var(--panel); border: 1px solid var(--green); color: var(--green); font-size: 10px; letter-spacing: 0.08em; padding: 4px 4px 4px 9px; display: flex; align-items: center; gap: 6px; }
+.follow-chip button { background: none; border: none; color: var(--dim); font: inherit; cursor: pointer; padding: 0 4px; }
+.follow-chip button:hover { color: var(--hi); }
 /* Segmented toggle */
 .seg { display: inline-flex; border: 1px solid var(--line2); }
 .seg button { background: none; border: none; color: var(--dim); font: inherit; font-size: 10px; letter-spacing: 0.06em; padding: 4px 8px; cursor: pointer; }

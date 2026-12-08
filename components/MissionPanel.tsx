@@ -40,7 +40,7 @@ interface Props {
   showSpaghetti: boolean;
   setShowSpaghetti: (v: boolean) => void;
   canCommand: boolean; // a verified command code is saved on this device
-  replayT: number | null; // landed flights: time being replayed (null = not replaying)
+  replayT: number | null; // time being replayed in the flight history (null = live / not replaying)
   setReplayT: Dispatch<SetStateAction<number | null>>;
 }
 
@@ -150,7 +150,8 @@ const MODE_LABEL: Record<string, string> = {
   landed: "Recovered",
 };
 
-/** Replay a landed flight along its track: play/pause, speed, and a scrub bar from launch to touchdown. */
+/** Replay the flight along its track (landed or still flying): play/pause, speed, and a scrub bar from launch
+ * to touchdown or the latest fix. */
 function Replay({ d, units, t, setT }: { d: BalloonDetail; units: Units; t: number | null; setT: Dispatch<SetStateAction<number | null>> }) {
   const start = d.track[0]?.[0] ?? d.launchedAt;
   const end = d.state.landedAt ?? d.track.at(-1)?.[0] ?? start;
@@ -190,11 +191,11 @@ function Replay({ d, units, t, setT }: { d: BalloonDetail; units: Units; t: numb
     <div className="replay">
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
         <button className="btn primary" onClick={play} style={{ minWidth: 34 }} aria-label={playing ? "Pause replay" : "Play replay"}>{playing ? "❚❚" : "▶"}</button>
-        <span className="k" style={{ flex: 1 }}>Flight replay</span>
+        <span className="k" style={{ flex: 1 }}>{d.state.status === "landed" ? "Flight replay" : "Flight history"}</span>
         <select className="in" style={{ width: "auto", padding: "3px 4px" }} value={speed} onChange={(e) => setSpeed(Number(e.target.value))} title="Replay speed">
           {speeds.map((x) => <option key={x} value={x}>{spd(x)}</option>)}
         </select>
-        {t != null && <button className="btn" onClick={() => { setPlaying(false); setT(null); }} title="Back to the landed position">EXIT</button>}
+        {t != null && <button className="btn" onClick={() => { setPlaying(false); setT(null); }} title={d.state.status === "landed" ? "Back to the landed position" : "Back to the live position"}>{d.state.status === "landed" ? "EXIT" : "LIVE"}</button>}
       </div>
       <input
         type="range"
@@ -238,7 +239,7 @@ function Mission({ d, units, now, replayT, setReplayT }: { d: BalloonDetail; uni
   const mode = sonde ? "Radiosonde · no control" : MODE_LABEL[p.mode ?? "auto"] ?? p.mode;
   const diam = 2 * Math.cbrt((3 * p.volume) / (4 * Math.PI));
   const maxAlt = Math.max(p.alt, ...d.track.map((q) => q[3]));
-  const rq = landed && replayT != null ? trackAt(d.track, replayT) : null;
+  const rq = replayT != null ? trackAt(d.track, replayT) : null;
   const T = (k: number) => (
     <button className="tog" onClick={up.nextTemp} title="Click to switch °C / °F">{fmtT(k, up.temp)}</button>
   );
@@ -270,7 +271,14 @@ function Mission({ d, units, now, replayT, setReplayT }: { d: BalloonDetail; uni
           </a>
         </div>
       )}
-      {landed && d.track.length > 1 && <Replay d={d} units={units} t={replayT} setT={setReplayT} />}
+      {!landed && d.track.length > 1 && (
+        <div style={{ display: "flex", justifyContent: "flex-end", margin: "0 0 6px" }}>
+          <a className="btn" href={`/api/balloon/${d.id}/kml`} download={`${d.id}-flight.kml`} style={{ textDecoration: "none" }} title="The whole flight so far, from launch to the latest fix">
+            DOWNLOAD KML
+          </a>
+        </div>
+      )}
+      {d.track.length > 1 && <Replay d={d} units={units} t={replayT} setT={setReplayT} />}
       <WeatherAlerts p={p} units={units} />
 
       <div className="mc-hero">
@@ -278,6 +286,11 @@ function Mission({ d, units, now, replayT, setReplayT }: { d: BalloonDetail; uni
           <div className="k">{rq ? "Altitude · replay" : "Altitude"}</div>
           <div className="mc-big">{fmtAlt(rq ? rq[3] : p.alt, units)}</div>
           <div className="mc-sub">{fmtRate(rq ? rq[4] : p.vz, units)}</div>
+          {!rq && (
+            <div className="k" style={{ textTransform: "none", marginTop: 2 }} title={`Ground below: ${fmtAlt(p.ground ?? s.ground, units)} MSL`}>
+              {fmtAlt(Math.max(0, p.alt - (p.ground ?? s.ground)), units)} AGL
+            </div>
+          )}
           <div className="k" style={{ marginTop: 10 }}>Mission clock</div>
           <div className="mc-clock">{clock((rq ? rq[0] : (s.landedAt ?? now)) - d.launchedAt)}</div>
           <div className="k" style={{ textTransform: "none" }}>from {d.launchSite.name}</div>

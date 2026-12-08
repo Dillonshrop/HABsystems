@@ -5,6 +5,7 @@ import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
 import { fmtAltShort, healthColor, type Units } from "@/lib/ui/format";
 import { trackAt } from "@/lib/ui/live";
+import { multiColor } from "./MultiPlanner";
 
 /**
  * 3D mode: the fleet on a CesiumJS globe with Esri ArcGIS imagery and ArcGIS world elevation. Cesium is
@@ -67,6 +68,8 @@ interface Props {
   previewPath: PathPoint[] | null;
   replayT: number | null;
   sites: { id: string; name: string; lat: number; lon: number }[];
+  /** Multiselect: the picked balloons, their details (forecasts) and the shared forecast time. */
+  multi?: { ids: string[]; details: Record<string, BalloonDetail>; t: number | null } | null;
 }
 
 function pathAt(path: PathPoint[], t: number): PathPoint | null {
@@ -90,6 +93,10 @@ export default function Globe3D(p: Props) {
   const [ready, setReady] = useState(false); // first globe tiles drawn
   const handlers = useRef(p);
   handlers.current = p;
+  // Follow mode (double-click a balloon): the camera stays locked on it, orbit/zoom around it.
+  const [follow, setFollow] = useState<string | null>(null);
+  const followRef = useRef(follow);
+  followRef.current = follow;
   // One entity collection per concern, rebuilt only when its inputs change.
   const groups = useRef<Record<string, Cesium>>({});
 
@@ -121,12 +128,25 @@ export default function Globe3D(p: Props) {
         });
         v.cesiumWidget.creditContainer.style.display = "none";
         v.scene.globe.baseColor = Cs.Color.fromCssColorString("#0e1a26");
-        v.scene.globe.enableLighting = false;
-        v.scene.globe.showGroundAtmosphere = false; // keeps the dark basemap dark instead of washed out
+        // Day and night: the globe and the sky are lit by the sun at the clock's time (real UTC, or the
+        // scrubbed / replayed time), with the terminator where it really is. Lighting stays on at every
+        // zoom (Cesium fades it out close to the ground by default).
+        v.scene.globe.enableLighting = true;
+        v.scene.globe.dynamicAtmosphereLighting = true;
+        v.scene.globe.dynamicAtmosphereLightingFromSun = true;
+        v.scene.globe.lightingFadeOutDistance = 1;
+        v.scene.globe.lightingFadeInDistance = 2;
+        v.scene.globe.nightFadeOutDistance = 1;
+        v.scene.globe.nightFadeInDistance = 2;
+        v.scene.skyAtmosphere.perFragmentAtmosphere = true;
+        v.clock.shouldAnimate = false;
+        v.clock.currentTime = Cs.JulianDate.fromDate(new Date());
+        // Double-click is ours (follow a balloon), not Cesium's default track-entity zoom.
+        v.cesiumWidget.screenSpaceEventHandler.removeInputAction(Cs.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
         v.scene.backgroundColor = Cs.Color.fromCssColorString("#05090e");
         v.scene.screenSpaceCameraController.minimumZoomDistance = 500;
         v.camera.setView({ destination: Cs.Cartesian3.fromDegrees(-100, 35, 12_000_000) });
-        for (const k of ["fleet", "sel", "draft", "scrub", "site", "launch"]) {
+        for (const k of ["fleet", "sel", "draft", "scrub", "site", "launch", "multi"]) {
           const ds = new Cs.CustomDataSource(k);
           v.dataSources.add(ds);
           groups.current[k] = ds.entities;
@@ -145,9 +165,22 @@ export default function Globe3D(p: Props) {
             }
             return;
           }
-          if (id?.startsWith("b:")) hp.onSelect(id.slice(2));
-          else hp.onDeselect();
+          if (id?.startsWith("b:")) {
+            if (followRef.current && followRef.current !== id.slice(2)) setFollow(null);
+            hp.onSelect(id.slice(2));
+          } else {
+            setFollow(null);
+            hp.onDeselect();
+          }
         }, Cs.ScreenSpaceEventType.LEFT_CLICK);
+        h.setInputAction((e: { position: unknown }) => {
+          const hp = handlers.current;
+          if (hp.launchMode) return;
+          const id: string | undefined = v.scene.pick(e.position)?.id?.id;
+          if (!id?.startsWith("b:")) return;
+          hp.onSelect(id.slice(2));
+          setFollow(id.slice(2));
+        }, Cs.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
         viewer.current = v;
         // Render on demand (saves battery), but redraw as imagery/terrain tiles stream in.
         v.scene.globe.tileLoadProgressEvent.addEventListener((queued: number) => {
@@ -219,10 +252,17 @@ export default function Globe3D(p: Props) {
       const sel = b.id === p.selected;
       if (landed && !sel && !p.showLanded) continue;
       const c = landed ? "#6b7682" : healthColor(b.health);
+      const mi = p.multi?.ids.indexOf(b.id) ?? -1;
       g.add({
         id: `b:${b.id}`,
         position: pos(b.lat, b.lon, b.alt),
-        point: { pixelSize: sel ? 13 : 9, color: color(c), outlineColor: color(sel ? "#ffffff" : "#0c1622"), outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+        point: {
+          pixelSize: sel || mi >= 0 ? 13 : 9,
+          color: color(c),
+          outlineColor: color(mi >= 0 ? multiColor(mi) : sel ? "#ffffff" : "#0c1622"),
+          outlineWidth: mi >= 0 ? 3 : 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
         label: label(b.id, sel ? "#0c1622" : "#c8d3dc"),
       });
       if (sel) g.getById(`b:${b.id}`).label.backgroundColor = color("#5fd37a", 0.95);
@@ -232,7 +272,39 @@ export default function Globe3D(p: Props) {
         });
     }
     redraw();
-  }, [C, p.fleet, p.selected, p.showLanded]);
+  }, [C, p.fleet, p.selected, p.showLanded, p.multi?.ids]);
+
+  // Multiselect: each picked balloon's forecast (dashed, in its colour) and where it is at the shared time.
+  useEffect(() => {
+    const g = groups.current.multi;
+    if (!C || !g) return;
+    g.removeAll();
+    const mu = p.multi;
+    if (mu)
+      mu.ids.forEach((id, i) => {
+        const d = mu.details[id];
+        if (!d || d.state.status === "landed") return;
+        const c = multiColor(i);
+        const path = d.prediction?.path ?? [];
+        if (path.length > 1)
+          g.add({
+            polyline: {
+              positions: line(path.map((q) => [q[1], q[2], q[3]])),
+              width: 2,
+              material: new C.PolylineDashMaterialProperty({ color: color(c, 0.85), dashLength: 14 }),
+              arcType: C.ArcType.NONE,
+            },
+          });
+        const q = mu.t != null ? pathAt(path, mu.t) : null;
+        if (q)
+          g.add({
+            position: pos(q[1], q[2], q[3]),
+            point: { pixelSize: 12, color: color(c, 0.6), outlineColor: color(c), outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+            label: label(`${id} · ${fmtAltShort(q[3], p.units)}`, c),
+          });
+      });
+    redraw();
+  }, [C, p.multi, p.units]);
 
   // Selected balloon: flown track and forecast in 3D, with a faint curtain to the ground under the track.
   useEffect(() => {
@@ -286,12 +358,66 @@ export default function Globe3D(p: Props) {
     }
     if (flown.current === d.id) return;
     flown.current = d.id;
+    if (followRef.current === d.id) return; // follow mode positions the camera itself
     const target = C.Cartesian3.fromDegrees(d.state.lon, d.state.lat, Math.max(0, d.state.alt));
     v.camera.flyToBoundingSphere(new C.BoundingSphere(target, 1), {
       offset: new C.HeadingPitchRange(0, C.Math.toRadians(-30), 450_000),
       duration: 1.8,
     });
   }, [C, p.detail, p.selected]);
+
+  // Sun at the right time: now (refreshed each minute), or the scrubbed forecast / replayed history time.
+  useEffect(() => {
+    const v = viewer.current;
+    if (!C || !v) return;
+    const set = () => {
+      const t = p.replayT ?? p.scrubT ?? Date.now();
+      v.clock.currentTime = C.JulianDate.fromDate(new Date(t));
+      v.scene.requestRender();
+    };
+    set();
+    if (p.replayT != null || p.scrubT != null) return;
+    const id = setInterval(set, 60_000);
+    return () => clearInterval(id);
+  }, [C, p.replayT, p.scrubT]);
+  useEffect(() => {
+    const v = viewer.current;
+    if (!C || !v) return;
+    v.scene.globe.showGroundAtmosphere = p.mapStyle === "hybrid"; // the dark basemap stays dark (night side darker still)
+    v.scene.requestRender();
+  }, [C, p.mapStyle]);
+
+  // Follow: lock the camera onto the followed balloon, keeping the operator's own viewing angle and range
+  // as it moves (the camera works in the balloon's local frame, so dragging orbits around it).
+  const followFrame = useRef<string | null>(null);
+  useEffect(() => {
+    if (follow && p.selected !== follow) setFollow(null);
+  }, [p.selected, follow]);
+  useEffect(() => {
+    const v = viewer.current;
+    if (!C || !v) return;
+    const b = p.fleet?.balloons.find((x) => x.id === follow);
+    if (!follow || !b) {
+      if (followFrame.current) {
+        v.camera.lookAtTransform(C.Matrix4.IDENTITY);
+        followFrame.current = null;
+        v.scene.requestRender();
+      }
+      return;
+    }
+    const q = p.replayT != null && p.detail?.id === follow ? trackAt(p.detail.track, p.replayT) : null;
+    const target = q ? pos(q[1], q[2], q[3]) : pos(b.lat, b.lon, b.alt);
+    const frame = C.Transforms.eastNorthUpToFixedFrame(target);
+    v.camera.cancelFlight();
+    if (followFrame.current === follow) {
+      // Same balloon, new fix: carry the camera's offset (in the balloon's frame) over to the new position.
+      v.camera.lookAtTransform(frame, C.Cartesian3.clone(v.camera.position));
+    } else {
+      v.camera.lookAtTransform(frame, new C.HeadingPitchRange(v.camera.heading, C.Math.toRadians(-25), 250_000));
+      followFrame.current = follow;
+    }
+    v.scene.requestRender();
+  }, [C, follow, p.fleet, p.replayT, p.detail]);
 
   // Planner live preview of a draft plan.
   useEffect(() => {
@@ -367,6 +493,12 @@ export default function Globe3D(p: Props) {
     <div className="globe3d">
       <div ref={el} className="globe3d-canvas" />
       {(!C || !ready) && <div className="globe3d-msg k">{err ?? "Loading 3D globe…"}</div>}
+      {follow && (
+        <div className="follow-chip" style={{ left: "50%" }}>
+          FOLLOWING {follow}
+          <button onClick={() => setFollow(null)} aria-label="Stop following" title="Stop following">✕</button>
+        </div>
+      )}
       <div className="globe3d-attr">Esri, Maxar, Earthstar Geographics · Elevation © Esri</div>
     </div>
   );

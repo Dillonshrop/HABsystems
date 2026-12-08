@@ -78,7 +78,8 @@ export default function PathPlanner(p: Props) {
   const [liveBusy, setLiveBusy] = useState(false);
   // Terrain along the previewed draft: the terrain floor, and where the line runs under it.
   const [liveTerrain, setLiveTerrain] = useState<{ floor: AltPoint[]; conflicts: AltPoint[]; peak: number } | null>(null);
-  const [terrainAsk, setTerrainAsk] = useState(false);
+  // The operator's decision on the mountainous-terrain banner: accepted = terrain avoidance off for this plan.
+  const [terrainAccepted, setTerrainAccepted] = useState(false);
 
   useEffect(() => setHorizon(String(horizonH)), [horizonH]);
   useEffect(() => {
@@ -222,16 +223,18 @@ export default function PathPlanner(p: Props) {
 
   const terrainConflicts = origin === "manual" ? (liveTerrain?.conflicts ?? []) : [];
   const uplinkPlan = async (terrainRisk: boolean) => {
-    setTerrainAsk(false);
     const what = origin === "suggested" ? "Autonomous (suggested) plan" : terrainRisk ? "Manual plan (terrain avoidance OFF)" : "Manual plan";
     if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk }, `${what} queued for the next pass`)) setMode("view");
   };
-  // A manual line through mountainous terrain needs the operator's decision before it goes up.
+  // A manual line through mountainous terrain keeps terrain avoidance on unless the operator accepted the
+  // crash risk on the terrain banner.
   const acceptPlan = () => {
     if (draft.length < 1) return;
-    if (terrainConflicts.length) setTerrainAsk(true);
-    else uplinkPlan(false);
+    uplinkPlan(terrainConflicts.length > 0 && terrainAccepted);
   };
+  useEffect(() => {
+    if (mode !== "plan") setTerrainAccepted(false);
+  }, [mode]);
 
   // Live what-if: re-fly the forecast with the draft as you edit (debounced; the latest edit wins).
   useEffect(() => {
@@ -411,33 +414,26 @@ export default function PathPlanner(p: Props) {
       </div>
 
       {mode === "plan" && terrainConflicts.length > 0 && (
-        <div className="alert red" style={{ margin: "0 0 6px" }}>
-          ⚠ {liveTerrain!.peak > 1000 ? "Mountainous terrain" : "Too low over terrain"}: this line goes under the terrain floor (ground up to {fmtAlt(liveTerrain!.peak, units)} + {fmtAlt(1500, units)} clearance) from{" "}
-          {new Date(terrainConflicts[0][0]).toISOString().slice(5, 16).replace("T", " ")}Z. With terrain avoidance on, the balloon follows your line but climbs over the terrain (pink preview).
+        <div className="alert red" style={{ margin: "0 0 6px", display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ flex: 1 }}>
+            ⚠ {liveTerrain!.peak > 1000 ? "Mountainous terrain" : "Too low over terrain"}: this line goes under the terrain floor (ground up to {fmtAlt(liveTerrain!.peak, units)} + {fmtAlt(1500, units)} clearance) from{" "}
+            {new Date(terrainConflicts[0][0]).toISOString().slice(5, 16).replace("T", " ")}Z
+            {terrainConflicts.length > 1 ? ` (about ${Math.max(1, Math.round((terrainConflicts.length * 10) / 60))} h of the path)` : ""}.{" "}
+            {terrainAccepted ? (
+              <b>Crash risk accepted: terrain avoidance OFF for this plan, the line is flown exactly as drawn.</b>
+            ) : (
+              <>Terrain avoidance stays on: the balloon follows your line but climbs over the terrain where it must (pink preview). Accept to fly the line as drawn.</>
+            )}
+          </span>
+          {terrainAccepted ? (
+            <button className="btn" onClick={() => setTerrainAccepted(false)} title="Keep terrain avoidance on for this plan">UNDO</button>
+          ) : (
+            <button className="btn danger" style={{ borderColor: "var(--red)", color: "var(--red)", whiteSpace: "nowrap" }} onClick={() => setTerrainAccepted(true)} title="Accept the crash risk: terrain avoidance off for this plan">
+              ACCEPT · AVOIDANCE OFF
+            </button>
+          )}
         </div>
       )}
-      {terrainAsk && (
-        <div className="skewt-modal" onClick={() => setTerrainAsk(false)}>
-          <div onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
-            <div className="callsign" style={{ fontSize: 16, color: "var(--red)" }}>{(liveTerrain?.peak ?? 0) > 1000 ? "MOUNTAINOUS TERRAIN ON THIS PLAN" : "THIS PLAN GOES BELOW THE TERRAIN FLOOR"}</div>
-            <p style={{ lineHeight: 1.5 }}>
-              Your line runs under the terrain floor (highest ground ahead {fmtAlt(liveTerrain?.peak ?? 0, units)}, plus {fmtAlt(1500, units)} clearance) from {terrainConflicts.length ? new Date(terrainConflicts[0][0]).toISOString().slice(5, 16).replace("T", " ") + "Z" : ""}
-              {terrainConflicts.length > 1 ? ` (and again for ~${Math.max(1, Math.round((terrainConflicts.length * 10) / 60))} h of the path)` : ""}.
-            </p>
-            <p style={{ lineHeight: 1.5, color: "var(--dim)" }}>
-              <b style={{ color: "var(--hi)" }}>Keep terrain avoidance</b>: the balloon follows your plan but drops ballast to climb over terrain where it must, then rejoins the line.
-              <br />
-              <b style={{ color: "var(--red)" }}>Accept crash risk</b>: terrain avoidance is switched off and the line is flown exactly as drawn. The balloon may hit terrain.
-            </p>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
-              <button className="btn ghost" onClick={() => setTerrainAsk(false)}>back</button>
-              <button className="btn danger" style={{ borderColor: "var(--red)", color: "var(--red)" }} disabled={busy} onClick={() => uplinkPlan(true)}>ACCEPT CRASH RISK · AVOIDANCE OFF</button>
-              <button className="btn primary" disabled={busy} onClick={() => uplinkPlan(false)}>KEEP TERRAIN AVOIDANCE</button>
-            </div>
-          </div>
-        </div>
-      )}
-
       <div style={{ display: "flex", alignItems: "stretch" }}>
       <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
         <svg

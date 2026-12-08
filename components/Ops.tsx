@@ -11,16 +11,28 @@ import MissionPanel from "./MissionPanel";
 import LaunchPanel from "./LaunchPanel";
 import MenuDrawer, { type MapStyle, type Site } from "./MenuDrawer";
 import PathPlanner from "./PathPlanner";
+import MultiPlanner from "./MultiPlanner";
 
 const FleetMap = dynamic(() => import("./FleetMap"), { ssr: false });
 const Globe3D = dynamic(() => import("./Globe3D"), { ssr: false });
 
 /**
- * Packets are generated on each whole minute by the sim tick. Refresh a few seconds after every minute
- * boundary (time for the tick to finish) so the map and telemetry show each packet as soon as it exists.
+ * Packets are made by the sim tick each minute, which takes up to ~45 s to finish. Refresh just after the
+ * next tick should be done: a minute after the last one finished (lastTick from /api/fleet, on the server's
+ * clock). Refreshing at a fixed second could land mid-tick, so the fleet (marker) and the selected balloon
+ * (track, telemetry) fetched a moment apart showed different packets: the marker one behind its track.
  */
-const PACKET_LAG_MS = 6_000;
-const msToNextPacket = () => 60_000 - ((Date.now() - PACKET_LAG_MS) % 60_000);
+let tickPhase: { lastTick: number; skew: number } | null = null;
+const noteTick = (j: { now?: number; lastTick?: number | null }) => {
+  if (j.lastTick && j.now) tickPhase = { lastTick: j.lastTick, skew: j.now - Date.now() };
+};
+const msToNextPacket = () => {
+  if (!tickPhase) return 60_000 - ((Date.now() - 6_000) % 60_000);
+  const serverNow = Date.now() + tickPhase.skew;
+  let next = tickPhase.lastTick + 60_000 + 8_000;
+  while (next <= serverNow + 2_000) next += 60_000;
+  return Math.min(70_000, next - serverNow);
+};
 
 export default function Ops() {
   const [fleetRaw, setFleet] = useState<FleetResponse | null>(null);
@@ -53,6 +65,13 @@ export default function Ops() {
   const [showAirspace, setShowAirspace] = useState(false);
   const [airspace, setAirspace] = useState<Indexed[] | null>(null);
   const [previewPath, setPreviewPath] = useState<PathPoint[] | null>(null);
+  // Multiselect: several balloons on one forecast clock (map clicks add/remove instead of selecting one).
+  const [multiMode, setMultiMode] = useState(false);
+  const [multiSel, setMultiSel] = useState<string[]>([]);
+  const [multiDetails, setMultiDetails] = useState<Record<string, BalloonDetail>>({});
+  const [multiT, setMultiT] = useState<number | null>(null);
+  const multiRef = useRef<string[]>([]);
+  multiRef.current = multiMode ? multiSel : [];
   const [now, setNow] = useState(0); // set after mount to avoid a hydration mismatch
   // Radiosondes: show the 1 s frame for the current second (identity kept for everything else).
   const fleet = useMemo(() => liveFleet(fleetRaw, now), [fleetRaw, now]);
@@ -163,7 +182,9 @@ export default function Ops() {
     try {
       const r = await fetch("/api/fleet", { cache: "no-store" });
       if (!r.ok) throw new Error(`fleet ${r.status}`);
-      setFleet(await r.json());
+      const j = await r.json();
+      noteTick(j);
+      setFleet(j);
       setErr(null);
     } catch (e) {
       setErr((e as Error).message);
@@ -178,6 +199,25 @@ export default function Ops() {
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
 
+  const loadMulti = useCallback(async (ids: string[]) => {
+    const got = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const r = await fetch(`/api/balloon/${id}`, { cache: "no-store" });
+          return r.ok ? ((await r.json()) as BalloonDetail) : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    setMultiDetails((prev) => {
+      const next: Record<string, BalloonDetail> = {};
+      for (const id of multiRef.current) if (prev[id]) next[id] = prev[id];
+      for (const d of got) if (d && multiRef.current.includes(d.id)) next[d.id] = d;
+      return next;
+    });
+  }, []);
+
   // One loop, aligned to packet arrival: fleet first (it runs any overdue tick), then the selected balloon.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -185,6 +225,7 @@ export default function Ops() {
     const run = async () => {
       await loadFleet();
       if (selectedRef.current) await loadDetail(selectedRef.current);
+      if (multiRef.current.length) await loadMulti(multiRef.current);
       if (alive) timer = setTimeout(run, msToNextPacket());
     };
     run();
@@ -192,7 +233,32 @@ export default function Ops() {
       alive = false;
       clearTimeout(timer);
     };
-  }, [loadFleet, loadDetail]);
+  }, [loadFleet, loadDetail, loadMulti]);
+
+  // Newly picked balloons: fetch their forecasts straight away.
+  useEffect(() => {
+    if (!multiMode) return;
+    const missing = multiSel.filter((id) => !multiDetails[id]);
+    if (missing.length) loadMulti(missing);
+  }, [multiMode, multiSel, multiDetails, loadMulti]);
+  const toggleMulti = (id: string) => setMultiSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  const setMulti = (on: boolean) => {
+    setMultiMode(on);
+    setMultiSel([]);
+    setMultiDetails({});
+    setMultiT(null);
+    if (on) {
+      setSelected(null);
+      setLaunching(false);
+      setPlannerOpen(false);
+    }
+  };
+  const multi = multiMode ? { ids: multiSel, details: multiDetails, t: multiT } : null;
+  const pick = (id: string) => {
+    if (multiMode) return toggleMulti(id);
+    setLaunching(false);
+    setSelected(id);
+  };
 
   useEffect(() => {
     setDetail(null);
@@ -211,6 +277,7 @@ export default function Ops() {
   const active = fleet?.balloons.filter((b) => b.status !== "landed") ?? [];
   const landed = fleet?.balloons.filter((b) => b.status === "landed") ?? [];
   const startLaunch = () => {
+    if (multiMode) setMulti(false);
     setMenuOpen(false);
     setSelected(null);
     if (canCommand) setLaunching(true);
@@ -240,14 +307,13 @@ export default function Ops() {
           fleet={fleet}
           selected={mapSelected}
           detail={mapDetail}
-          onSelect={(id) => {
-            setLaunching(false);
-            setSelected(id);
-          }}
+          onSelect={pick}
           onDeselect={() => {
+            if (multiMode) return;
             setSelected(null);
             setMenuOpen(false);
           }}
+          multi={multi}
           launchMode={launching}
           launchPoint={launchPoint}
           onPickLaunch={setLaunchPoint}
@@ -256,7 +322,7 @@ export default function Ops() {
           showLanded={showLanded}
           scrubT={plannerOpen ? scrubT : null}
           previewPath={plannerOpen ? previewPath : null}
-          replayT={detail?.state.status === "landed" ? replayT : null}
+          replayT={replayT}
           sites={sites}
         />
       ) : (
@@ -264,14 +330,13 @@ export default function Ops() {
         fleet={fleet}
         selected={mapSelected}
         detail={mapDetail}
-        onSelect={(id) => {
-          setLaunching(false);
-          setSelected(id);
-        }}
+        onSelect={pick}
         onDeselect={() => {
+          if (multiMode) return;
           setSelected(null);
           setMenuOpen(false);
         }}
+        multi={multi}
         launchMode={launching}
         launchPoint={launchPoint}
         onPickLaunch={setLaunchPoint}
@@ -281,7 +346,7 @@ export default function Ops() {
         mapStyle={mapStyle}
         radar={radar}
         clouds={clouds}
-        bottomInset={phone ? (plannerOpen && mapDetail ? phone * 0.62 : panelOpen ? phone * 0.5 : 0) : plannerOpen && mapDetail ? 370 : 0}
+        bottomInset={multiMode ? (phone ? phone * 0.35 : 170) : phone ? (plannerOpen && mapDetail ? phone * 0.62 : panelOpen ? phone * 0.5 : 0) : plannerOpen && mapDetail ? 370 : 0}
         leftInset={phone ? 0 : panelOpen ? 340 : 0}
         suggestKind={suggestKind}
         scrubT={plannerOpen ? scrubT : null}
@@ -294,7 +359,7 @@ export default function Ops() {
         showLanded={showLanded}
         airspace={plannerOpen && showAirspace ? airspace : null}
         previewPath={plannerOpen ? previewPath : null}
-        replayT={detail?.state.status === "landed" ? replayT : null}
+        replayT={replayT}
       />
       )}
 
@@ -312,6 +377,8 @@ export default function Ops() {
         {!globe && <button className={clouds ? "on" : ""} onClick={() => saveClouds(!clouds)} title="Infrared satellite clouds">CLOUDS</button>}
         <span className="sep-v" />
         <button className={globe ? "on" : ""} onClick={() => saveGlobe(!globe)} title="3D globe (Esri imagery and elevation)">3D</button>
+        <span className="sep-v" />
+        <button className={multiMode ? "on" : ""} onClick={() => setMulti(!multiMode)} title="Multiselect: pick several balloons and move them forward in time together">MULTI</button>
       </div>
 
       {!panelOpen && (
@@ -413,6 +480,23 @@ export default function Ops() {
         />
       )}
 
+      {multiMode && (
+        <MultiPlanner
+          ids={multiSel}
+          details={multiDetails}
+          now={now}
+          t={multiT}
+          setT={setMultiT}
+          units={units}
+          onRemove={toggleMulti}
+          onClear={() => {
+            setMultiSel([]);
+            setMultiT(null);
+          }}
+          onClose={() => setMulti(false)}
+        />
+      )}
+
       {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
       <MenuDrawer
         open={menuOpen}
@@ -420,8 +504,7 @@ export default function Ops() {
         fleet={fleet}
         onSelect={(id) => {
           setMenuOpen(false);
-          setLaunching(false);
-          setSelected(id);
+          pick(id);
         }}
         onNewLaunch={startLaunch}
         units={units}

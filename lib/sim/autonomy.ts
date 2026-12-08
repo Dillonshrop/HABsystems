@@ -14,6 +14,7 @@ export const DIP_TROP = 1.0; // m/s below
 export const DIP_SLOW = 0.3; // m/s over the last DIP_SLOW_DEPTH above the bottom
 export const DIP_SLOW_DEPTH = 1500; // m
 export const DIP_MAX_DEPTH = 10000; // m below cruise
+export const DIP_GAP = 30 * 60_000; // ms at cruise between one dip and the next
 
 /** Descent leg from cruise to bottom as [seconds from start, alt] points (the climb mirrors it). */
 function descentLeg(cruise: number, bottom: number): [number, number][] {
@@ -133,13 +134,17 @@ export function planDips(opts: {
       if (S !== best) continue;
     }
     const bandBottom = opts.band ? opts.band.min + BAND_BOTTOM_MARGIN : -Infinity;
-    const bottom = Math.round(Math.max(floorAt(S) + 300, cruise - DIP_MAX_DEPTH, bandBottom) / 100) * 100;
+    let bottom = Math.round(Math.max(floorAt(S) + 300, cruise - DIP_MAX_DEPTH, bandBottom) / 100) * 100;
+    // Two a day: each dip must fit inside its 12 h slot (descent, 15 min at the bottom, climb, and a
+    // DIP_GAP back at cruise before the next), so a dip too deep for that is made shallower rather
+    // than dropped.
+    if (perDay === 2) while (bottom <= cruise - 2500 && 2 * legSeconds(cruise, bottom) * 1000 + 15 * 60_000 + DIP_GAP > SYNOPTIC_MS) bottom += 100;
     if (bottom > cruise - 2500) continue;
     const leg = legSeconds(cruise, bottom) * 1000;
     const dip: Dip = { synoptic: S, start: S - leg, bottom, end: S + 15 * 60_000 + leg, cruise };
     if (dip.start <= from) continue; // never start a dip late (it would miss its synoptic time)
     if (dip.start > to) continue;
-    if (dips.some((d) => dip.start < d.end + H && dip.end > d.start - H)) continue;
+    if (dips.some((d) => dip.start < d.end + DIP_GAP && dip.end > d.start - DIP_GAP)) continue;
     dips.push(dip);
   }
   return dips;

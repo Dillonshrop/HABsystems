@@ -10,6 +10,7 @@ export interface Packet {
   lat: number;
   lon: number;
   alt: number;
+  ground?: number; // m, terrain height under the balloon (AGL = alt − ground)
   vz: number;
   status: FlightStatus;
   P: number; // Pa

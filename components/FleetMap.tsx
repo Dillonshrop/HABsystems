@@ -8,6 +8,7 @@ import { fmtAltShort, healthColor, healthText, unwrap, type Units } from "@/lib/
 import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/lib/ui/precip";
 import { activeAt, areaColor, type Indexed } from "@/lib/ui/airspace";
 import { trackAt } from "@/lib/ui/live";
+import { multiColor } from "./MultiPlanner";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
@@ -49,7 +50,9 @@ interface Props {
   showLanded: boolean; // landed balloons on the map (their tracks only when selected)
   airspace: Indexed[] | null; // shown when the planner's AIRSPACE toggle is on
   previewPath: PathPoint[] | null; // planner live preview of a draft plan
-  replayT: number | null; // landed flight being replayed: marker at this time, track flown so far highlighted
+  replayT: number | null;
+  /** Multiselect: the picked balloons, their details (forecasts) and the shared forecast time. */
+  multi?: { ids: string[]; details: Record<string, BalloonDetail>; t: number | null } | null; // landed flight being replayed: marker at this time, track flown so far highlighted
 }
 
 /** Position on a forecast path at time t (linear between points), or null outside it. */
@@ -120,6 +123,7 @@ export default function FleetMap(props: Props) {
   const siteLayer = useRef<L.LayerGroup | null>(null);
   const airLayer = useRef<L.LayerGroup | null>(null);
   const draftLayer = useRef<L.LayerGroup | null>(null);
+  const multiLayer = useRef<L.LayerGroup | null>(null);
   const replayLayer = useRef<L.LayerGroup | null>(null);
   const precipModel = useRef<MercImageLayer | null>(null);
   const cloudModel = useRef<MercImageLayer | null>(null);
@@ -129,6 +133,10 @@ export default function FleetMap(props: Props) {
   cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion };
   const centered = useRef<string | null>(null);
   const replaying = props.replayT != null;
+  // Follow mode (double-click a balloon): the map keeps it in view as new fixes arrive.
+  const [follow, setFollow] = useState<string | null>(null);
+  const followRef = useRef(follow);
+  followRef.current = follow;
 
   useEffect(() => {
     if (!el.current || map.current) return;
@@ -148,7 +156,9 @@ export default function FleetMap(props: Props) {
     scrubLayer.current = new WorldGroup().addTo(m);
     draftLayer.current = new WorldGroup().addTo(m);
     replayLayer.current = new WorldGroup().addTo(m);
+    multiLayer.current = new WorldGroup().addTo(m);
     // Balloon markers don't bubble clicks, so a map click means empty space: pick a launch point, or deselect.
+    m.on("dragstart", () => setFollow(null)); // panning by hand ends follow mode
     m.on("click", (e) => {
       if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
       else cb.current.onDeselect();
@@ -322,6 +332,8 @@ export default function FleetMap(props: Props) {
         }).addTo(g);
       }
       const endLon = unwrap(b.track).at(-1)?.[1] ?? b.lon;
+      const mi = props.multi?.ids.indexOf(b.id) ?? -1;
+      if (mi >= 0) L.circleMarker([b.lat, endLon], { radius: 10, color: multiColor(mi), weight: 2.5, fill: false, interactive: false }).addTo(g);
       // Green in service, yellow on a low battery, red below the floor; the selected one gets a white ring.
       L.circleMarker([b.lat, endLon], {
         radius: sel ? 7 : 5,
@@ -333,6 +345,11 @@ export default function FleetMap(props: Props) {
       })
         .bindTooltip(`${b.id} · ${landed ? "landed" : healthText(b)}`, { className: "fc-tip", direction: "top", offset: [0, -6] })
         .on("click", () => cb.current.onSelect(b.id))
+        .on("dblclick", (e) => {
+          L.DomEvent.stop(e);
+          cb.current.onSelect(b.id);
+          setFollow(b.id);
+        })
         .addTo(g);
       L.marker([b.lat, endLon], {
         icon: L.divIcon({ className: "", html: `<span class="lbl${sel ? " sel" : landed ? " landed" : ""}">${b.id}${landed ? " · LANDED" : ""}</span>`, iconAnchor: [-8, 8] }),
@@ -341,7 +358,47 @@ export default function FleetMap(props: Props) {
         .on("click", () => cb.current.onSelect(b.id))
         .addTo(g);
     }
-  }, [fleet, selected, detail, props.showAllTracks, props.showLanded]);
+  }, [fleet, selected, detail, props.showAllTracks, props.showLanded, props.multi?.ids]);
+
+  // Multiselect: each picked balloon's forecast (dashed, in its colour) and where it is at the shared time.
+  useEffect(() => {
+    const g = multiLayer.current;
+    if (!g) return;
+    g.clearLayers();
+    const mu = props.multi;
+    if (!mu) return;
+    mu.ids.forEach((id, i) => {
+      const d = mu.details[id];
+      if (!d || d.state.status === "landed") return;
+      const c = multiColor(i);
+      const path = d.prediction?.path ?? [];
+      const ll = unwrap(path.map((q) => [q[1], q[2]] as [number, number]));
+      if (ll.length > 1) L.polyline(ll, { color: c, weight: 2, opacity: 0.8, dashArray: "6 5", interactive: false }).addTo(g);
+      if (mu.t == null) return;
+      const q = pathAt(path, mu.t);
+      if (!q) return;
+      const k = path.findIndex((x) => x[0] >= mu.t!);
+      const lon = k >= 0 && ll[k] ? ll[k][1] + (((q[2] - path[k][2] + 540) % 360) - 180) : q[2];
+      L.circleMarker([q[1], lon], { radius: 7, color: "#e8eef3", weight: 2, fillColor: c, fillOpacity: 0.9, interactive: false }).addTo(g);
+      L.marker([q[1], lon], {
+        icon: L.divIcon({ className: "", html: `<span class="lbl" style="color:${c}">${id} · ${fmtAltShort(q[3], units)}</span>`, iconAnchor: [-10, 8] }),
+        interactive: false,
+      }).addTo(g);
+    });
+  }, [props.multi, units]);
+
+  // Follow mode: keep the followed balloon centred (in the part of the map the panels leave visible).
+  useEffect(() => {
+    if (follow && selected !== follow) setFollow(null);
+  }, [selected, follow]);
+  useEffect(() => {
+    const m = map.current;
+    const b = fleet?.balloons.find((x) => x.id === follow);
+    if (!m || !b) return;
+    const endLon = unwrap(b.track).at(-1)?.[1] ?? b.lon;
+    const pt = m.project([b.lat, endLon]).subtract([props.leftInset / 2, -props.bottomInset / 2]);
+    m.panTo(m.unproject(pt), { animate: true, duration: 0.6 });
+  }, [follow, fleet, props.leftInset, props.bottomInset]);
 
   // Selected balloon: full-resolution track, GFS forecast (ascent/descent emphasized), GFS spaghetti.
   useEffect(() => {
@@ -580,5 +637,16 @@ export default function FleetMap(props: Props) {
     }
   }, [launchMode, launchPoint]);
 
-  return <div id="map" ref={el} />;
+  const followed = fleet?.balloons.find((x) => x.id === follow);
+  return (
+    <>
+      <div id="map" ref={el} />
+      {followed && (
+        <div className="follow-chip" style={{ left: `calc(50% + ${props.leftInset / 2}px)` }}>
+          FOLLOWING {followed.id}
+          <button onClick={() => setFollow(null)} aria-label="Stop following" title="Stop following">✕</button>
+        </div>
+      )}
+    </>
+  );
 }

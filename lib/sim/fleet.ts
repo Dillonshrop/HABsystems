@@ -174,6 +174,7 @@ function makePacket(rec: BalloonRecord, col: EnvColumn | null, models: string[],
     lat: s.lat,
     lon: s.lon,
     alt: s.alt,
+    ground: Math.round(s.ground),
     vz: s.vz,
     status: s.status,
     P: d.P,
@@ -394,7 +395,8 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     // If the grid nodes here couldn't be fetched (rate limit), keep flying on the last column we had.
     col = field.column("truth", s.lat, s.lon, (s.t + chunkEnd) / 2, blend) ?? col;
 
-    if (s.status !== "landed" && s.alt < s.ground + 5000) s.ground = await terrain(s.lat, s.lon, s.ground);
+    // Ground under the balloon at any height (for AGL; tiles are cached, so this is cheap).
+    if (s.status !== "landed") s.ground = await terrain(s.lat, s.lon, s.ground);
 
     // Live radar where the balloon is low enough for precipitation to matter.
     let radar: { dbz: number | null; rate: number } | undefined;
@@ -1100,9 +1102,14 @@ export async function balloonDetail(id: string) {
   const store = getStore();
   const rec = await store.getBalloon(id);
   if (!rec) return null;
-  // A landed flight comes whole (up to 30 days) so it can be replayed; one in progress, its last 48 h.
+  // The whole flight (up to 30 days) so it can be replayed, landed or still flying: every fix for a landed
+  // flight; in flight, every fix over the last 48 h and the 10-minute fixes before that.
   const landed = rec.state.status === "landed";
-  const track = await store.getTrack(id, landed ? Math.max(rec.launchedAt, rec.state.t - 30 * 86400_000) - 60_000 : rec.state.t - 48 * 3600_000);
+  const from = Math.max(rec.launchedAt, rec.state.t - 30 * 86400_000) - 60_000;
+  const recent = rec.state.t - 48 * 3600_000;
+  const track = landed || from >= recent
+    ? await store.getTrack(id, from)
+    : [...(await store.getTrack(id, from, true)).filter((p) => p.t < recent), ...(await store.getTrack(id, recent))];
   const commands = await store.getCommands(id);
 
   // Wind column by model at the balloon's position, for the flight-control desk.
