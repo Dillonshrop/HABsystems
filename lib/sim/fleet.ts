@@ -516,6 +516,7 @@ async function predict(
   cmds: CommandRecord[],
   gfsRun: number | null,
   withSuggestions: boolean | "never",
+  pathOnly = false, // planner live preview: skip the floor/wind profiles (terrain lookups along the path)
 ): Promise<Prediction> {
   const model = PREDICTION_MODEL.id;
   // Forecast nodes are refetched every other ECMWF run (12 h): halves Open-Meteo usage for a few hours' staleness.
@@ -553,7 +554,7 @@ async function predict(
     }
   }
 
-  const { floor, winds } = await floorAlong(path, field, model);
+  const { floor, winds } = pathOnly ? { floor: [], winds: [] } : await floorAlong(path, field, model);
   const prev = rec.prediction;
   const stale = !prev?.suggestions || Date.now() - (prev.suggestionsAt ?? 0) > SUGGEST_EVERY_MS || prev.horizonH !== horizonH;
   let suggestions = prev?.suggestions ?? [];
@@ -832,11 +833,18 @@ export async function queueCommand(id: string, command: Command) {
  */
 export async function previewPlan(id: string, command: Command) {
   const store = getStore();
-  const rec = await store.getBalloon(id);
-  if (!rec) throw new Error("no such balloon");
-  if (rec.state.status === "landed") throw new Error("balloon has landed");
   const now = Date.now();
-  const queued = (await store.getQueuedCommands([id])).filter((c) => c.status === "queued");
+  // Edits arrive a few a second: reuse the balloon, its queue and the model runs for a few seconds.
+  let base = previewBase.get(id);
+  if (!base || now - base.at > 10_000) {
+    const [rec, cmds, runs] = await Promise.all([store.getBalloon(id), store.getQueuedCommands([id]), store.getMeta<Record<string, number>>("model_runs")]);
+    if (!rec) throw new Error("no such balloon");
+    base = { at: now, rec, queued: cmds.filter((c) => c.status === "queued"), runs: runs ?? {} };
+    previewBase.set(id, base);
+    if (previewBase.size > 50) previewBase.clear();
+  }
+  const { rec, queued, runs } = base;
+  if (rec.state.status === "landed") throw new Error("balloon has landed");
   const draft: CommandRecord = {
     id: -1,
     balloonId: id,
@@ -846,10 +854,10 @@ export async function previewPlan(id: string, command: Command) {
     status: "queued",
     executedAt: null,
   };
-  const runs = (await store.getMeta<Record<string, number>>("model_runs")) ?? {};
-  const p = await predict(rec, sharedField(), [...queued, draft], runs[PRED_RUN_MODEL] ?? null, "never");
-  return { path: p.path, floor: p.floor, computedAt: p.computedAt };
+  const p = await predict(rec, sharedField(), [...queued, draft], runs[PRED_RUN_MODEL] ?? null, "never", true);
+  return { path: p.path, computedAt: p.computedAt };
 }
+const previewBase = new Map<string, { at: number; rec: BalloonRecord; queued: CommandRecord[]; runs: Record<string, number> }>();
 
 export async function cancelCommand(id: string, commandId: number) {
   const store = getStore();

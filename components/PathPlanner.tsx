@@ -238,7 +238,7 @@ export default function PathPlanner(p: Props) {
       } finally {
         if (!ctl.signal.aborted) setLiveBusy(false);
       }
-    }, 600);
+    }, 120);
     return () => {
       clearTimeout(id);
       ctl.abort();
