@@ -12,7 +12,7 @@ export const WIN_LAT = 12; // half-height, degrees
 export const WIN_LON = 18; // half-width, degrees
 export const WIN_STEP = 2; // degrees between points
 const REFRESH_MS = 3 * 3600_000;
-const CONUS = { s: 22, n: 52, w: -130, e: -62 };
+const CONUS = { s: 24, n: 50, w: -125, e: -67 }; // safely inside the HRRR domain
 
 export interface PrecipGrid {
   model: string;
@@ -82,7 +82,13 @@ export async function precipWindow(lat: number, lon: number): Promise<PrecipWind
   const next: PrecipWindow = { key: c.key, lat: c.lat, lon: c.lon, fetchedAt: Date.now(), ecmwf: w?.ecmwf ?? null, hrrr: w?.hrrr ?? null };
   try {
     next.ecmwf = await grid("ecmwf_ifs025", lats, lons, () => true);
-    next.hrrr = await grid("ncep_hrrr_conus", lats, lons, inUS);
+    try {
+      next.hrrr = await grid("ncep_hrrr_conus", lats, lons, inUS);
+    } catch (e) {
+      if (e instanceof RateLimited) throw e;
+      next.hrrr = null; // e.g. points just outside the HRRR grid: ECMWF covers them
+      console.warn(`HRRR precip window ${c.key}: ${(e as Error).message}`);
+    }
   } catch (e) {
     if (!(e instanceof RateLimited)) throw e;
     next.pending = true;
