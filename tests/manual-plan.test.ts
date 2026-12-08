@@ -41,6 +41,22 @@ describe("the autopilot flies a manual plan", () => {
     );
     expect(worst).toBeLessThan(1500);
   });
+  it("ahead of a slow climb leg it keeps climbing (never vents back down to the line)", () => {
+    // H-1003: launched at ~4 m/s into a leg that climbs 2150 → 14000 m over ~3 h.
+    const pts: [number, number][] = [[0, 2150], [174, 14000], [285, 12000]];
+    const atm = standardAtmosphere(0);
+    const s: BalloonState = initialState({ t: T0, lat: 40, lon: -100, ground: 0, params: DEFAULT_PARAMS, ballast: 4, freeLift: 0.25, groundT: atm.T });
+    applyCommand(s, { type: "plan", points: pts.map(([m, z]) => [T0 + m * M, z]) });
+    let prev = 0;
+    let minVz = Infinity;
+    for (let m = 0; m < 170; m++) {
+      for (let i = 0; i < 30; i++) step(s, DEFAULT_PARAMS, null, 2);
+      if (m > 2) minVz = Math.min(minVz, (s.alt - prev) / 60);
+      prev = s.alt;
+    }
+    expect(minVz).toBeGreaterThan(0); // always going up on the climb leg
+    expect(s.alt).toBeGreaterThan(12500); // and at the top of it by the leg's end
+  });
   it("can bring the balloon down to the ground on purpose", () => {
     const { s } = fly([[0, 1200], [30, 9000], [120, 9000], [240, 0]], 400, 600);
     expect(s.status).toBe("landed");

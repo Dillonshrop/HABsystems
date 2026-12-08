@@ -376,6 +376,18 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
     const desired = Math.max(-3, Math.min(3, slope - Math.max(-1.5, Math.min(1.5, err / 1200))));
     const dv = desired - s.vz;
     const cool = aggr ? 45 : 90;
+    // Ahead of a leg (above a climb, or below a descent) and short of where the leg ends: never spend gas
+    // or ballast to go back to the line. Keep going the leg's way, at most easing to the leg's rate so the
+    // schedule catches up.
+    const legEnd = plan.points.find((q) => q[0] > now)?.[1];
+    if (legEnd !== undefined && slope > 0.1 && err > 0 && s.alt < legEnd - band / 2) {
+      if (s.vz > slope + 0.5 && since(s.lastVentAt) >= cool) vent(Math.max(2, Math.min(aggr ? 40 : 25, 6 * (s.vz - slope))));
+      return;
+    }
+    if (legEnd !== undefined && slope < -0.1 && err < 0 && s.alt > legEnd + band / 2) {
+      if (s.vz < slope - 0.5 && since(s.lastBallastAt) >= cool) ballast(Math.max(0.004, Math.min(aggr ? 0.1 : 0.06, 0.025 * (slope - s.vz))));
+      return;
+    }
     if (Math.abs(projected) < band && Math.abs(dv) < 0.35) return;
     if (dv > 0.25 && projected < -band / 2 && since(s.lastBallastAt) >= cool) {
       ballast(Math.max(0.004, Math.min(aggr ? 0.1 : 0.06, 0.03 * dv)));
