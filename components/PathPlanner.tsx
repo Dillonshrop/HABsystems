@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail } from "@/lib/ui/types";
 import { WIND_DZ, WIND_TOP, type AltPoint, type WindProfile } from "@/lib/store/types";
-import { altUnit, fmtAlt, fmtSpeed, toUserAlt, windDir, type Units } from "@/lib/ui/format";
+import { altUnit, fmtAlt, fmtAltShort, fmtSpeed, toUserAlt, windDir, type Units } from "@/lib/ui/format";
 import { solarElevation } from "@/lib/sim/solar";
 
 /**
@@ -302,7 +302,7 @@ export default function PathPlanner(p: Props) {
           <>
             <button className="btn" disabled={landed} onClick={() => startPlan()}>EDIT PLAN</button>
             <button className="btn" disabled={landed} onClick={() => startPlan([[now, Math.round(d.state.alt)]])}>NEW PATH</button>
-            {sel && <button className="btn primary" disabled={landed} onClick={() => startPlan(sel.profile)}>USE {(sel.cruise / 1000).toFixed(1)} KM {sel.kind === "fixed" ? "FIXED" : "PATH"}</button>}
+            {sel && <button className="btn primary" disabled={landed} onClick={() => startPlan(sel.profile)}>USE {fmtAltShort(sel.cruise, units).toUpperCase()} {sel.kind === "fixed" ? "FIXED" : "PATH"}</button>}
             <button className="btn" disabled={landed} onClick={startFloor}>EDIT FLOOR</button>
             {d.floorOverride?.length ? <button className="btn" disabled={busy} onClick={autoFloorReset}>AUTO FLOOR</button> : null}
             <button className="btn" disabled={busy || landed || d.lastPacket?.mode === "auto"} onClick={resumeAuto}>RESUME AUTONOMY</button>

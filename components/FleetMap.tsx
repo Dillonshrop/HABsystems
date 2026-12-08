@@ -4,7 +4,7 @@ import L from "leaflet";
 import { useEffect, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
-import { unwrap } from "@/lib/ui/format";
+import { fmtAltShort, unwrap, type Units } from "@/lib/ui/format";
 import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/lib/ui/precip";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
@@ -41,6 +41,7 @@ interface Props {
   modelPrecip: boolean; // model precipitation overlay at scrubT
   modelCloud: boolean; // model cloud cover overlay at scrubT (low opacity)
   onPrecipInfo?: (text: string | null) => void;
+  units: Units;
 }
 
 /** Position on a forecast path at time t (linear between points), or null outside it. */
@@ -61,7 +62,7 @@ function pathAt(path: PathPoint[], t: number): PathPoint | null {
 }
 
 export default function FleetMap(props: Props) {
-  const { fleet, selected, detail, onSelect, onDeselect, launchMode, launchPoint, onPickLaunch, showSpaghetti, selectedSuggestion, mapStyle, radar, clouds } = props;
+  const { fleet, selected, detail, onSelect, onDeselect, launchMode, launchPoint, onPickLaunch, showSpaghetti, selectedSuggestion, mapStyle, radar, clouds, units } = props;
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const fleetLayer = useRef<L.LayerGroup | null>(null);
@@ -252,21 +253,21 @@ export default function FleetMap(props: Props) {
       L.polyline(shifted, { color: altColor(sg.cruise), weight: on ? 3 : 1.2, opacity: on ? 1 : selectedSuggestion ? 0.3 : 0.75, bubblingMouseEvents: false })
         .on("click", () => cb.current.onPickSuggestion(on ? null : sg.id))
         .bindTooltip(
-          sg.kind === "fixed" ? `${(sg.cruise / 1000).toFixed(1)} km fixed altitude` : `${(sg.cruise / 1000).toFixed(1)} km cruise · ${sg.soundings} sounding dips`,
+          sg.kind === "fixed" ? `${fmtAltShort(sg.cruise, units)} fixed altitude` : `${fmtAltShort(sg.cruise, units)} cruise · ${sg.soundings} sounding dips`,
           { sticky: true, className: "fc-tip" },
         )
         .addTo(g);
       const last = shifted.at(-1);
       if (last) {
         L.marker(last, {
-          icon: L.divIcon({ className: "", html: `<span class="spag-lbl"${on ? ' style="color:#7dff9a"' : ""}>${(sg.cruise / 1000).toFixed(0)} km</span>`, iconAnchor: [-4, 6] }),
+          icon: L.divIcon({ className: "", html: `<span class="spag-lbl"${on ? ' style="color:#7dff9a"' : ""}>${fmtAltShort(sg.cruise, units)}</span>`, iconAnchor: [-4, 6] }),
           interactive: false,
         }).addTo(g);
       }
     }
 
     // Forecast: dense dashes where the balloon is climbing/sinking, sparse dashes at float,
-    // plus a tick every 2 km of altitude crossed (hover for altitude and time).
+    // plus a tick every 2 km / 5,000 ft of altitude crossed (hover for altitude and time).
     const fp = detail.prediction?.path ?? [];
     if (detail.state.status !== "landed" && fp.length > 1) {
       const pts = unwrap(fp.map((p) => [p[1], p[2]] as [number, number]));
@@ -290,12 +291,13 @@ export default function FleetMap(props: Props) {
         }
         segVertical = vertical;
         seg.push(ll[i]);
-        const band = (z: number) => Math.floor(z / 2000);
+        const step = units === "imperial" ? 5000 / 3.28084 : 2000;
+        const band = (z: number) => Math.floor(z / step);
         if (vertical && band(fp[i][3]) !== band(fp[i - 1][3])) {
-          const z = Math.max(band(fp[i][3]), band(fp[i - 1][3])) * 2000;
+          const z = Math.max(band(fp[i][3]), band(fp[i - 1][3])) * step;
           const mins = Math.round((fp[i][0] - fp[0][0]) / 60000);
           L.circleMarker(ll[i], { radius: 2.5, color: YELLOW, weight: 1, fillColor: "#0e1a26", fillOpacity: 1, bubblingMouseEvents: false })
-            .bindTooltip(`${(z / 1000).toFixed(0)} km · T+${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, "0")}`, { direction: "top", className: "fc-tip" })
+            .bindTooltip(`${units === "imperial" ? `${Math.round(z * 3.28084).toLocaleString()} ft` : `${(z / 1000).toFixed(0)} km`} · T+${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, "0")}`, { direction: "top", className: "fc-tip" })
             .addTo(g);
         }
       }
@@ -351,11 +353,11 @@ export default function FleetMap(props: Props) {
       L.circleMarker(ll, { radius: 7, color: "#e9d23b", weight: 2, fillColor: "#e9d23b", fillOpacity: 0.35, interactive: false }).addTo(g);
       const h = Math.round((scrubT - Date.now()) / 3600_000);
       L.marker(ll, {
-        icon: L.divIcon({ className: "", html: `<span class="lbl sel">T${h >= 0 ? "+" : ""}${h}h · ${(q[3] / 1000).toFixed(1)} km</span>`, iconAnchor: [-10, 8] }),
+        icon: L.divIcon({ className: "", html: `<span class="lbl sel">T${h >= 0 ? "+" : ""}${h}h · ${fmtAltShort(q[3], units)}</span>`, iconAnchor: [-10, 8] }),
         interactive: false,
       }).addTo(g);
     }
-  }, [detail, selected, props.scrubT, showSpaghetti, selectedSuggestion, props.suggestKind]);
+  }, [detail, selected, props.scrubT, showSpaghetti, selectedSuggestion, props.suggestKind, units]);
 
   // Model precipitation / cloud at scrubT, global: ECMWF 0.25° everywhere, HRRR 3 km over the US where its
   // runs reach that hour. Frames are full-resolution Mercator images drawn into map tiles.

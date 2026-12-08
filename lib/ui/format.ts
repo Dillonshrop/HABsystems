@@ -14,6 +14,10 @@ export const fmtLat = (x: number) => x.toFixed(4);
 
 export const toUserAlt = (m: number, u: Units) => (u === "imperial" ? m * 3.28084 : m);
 export const fromUserAlt = (x: number, u: Units) => (u === "imperial" ? x / 3.28084 : x);
+/** Compact altitude for map labels: "50.9k ft" or "15.5 km". */
+export const fmtAltShort = (m: number, u: Units) =>
+  u === "imperial" ? `${((m * 3.28084) / 1000).toFixed(1)}k ft` : `${(m / 1000).toFixed(1)} km`;
+
 export const altUnit = (u: Units) => (u === "imperial" ? "ft" : "m");
 
 export function windDir(u: number, v: number) {

@@ -212,6 +212,7 @@ export default function Ops() {
         leftInset={panelOpen ? 340 : 0}
         suggestKind={suggestKind}
         scrubT={plannerOpen ? scrubT : null}
+        units={units}
         modelPrecip={plannerOpen && modelPrecip}
         modelCloud={plannerOpen && modelCloud}
         onPrecipInfo={setPrecipInfo}
