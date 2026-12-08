@@ -248,21 +248,3 @@ export async function fetchElevations(pts: { lat: number; lon: number }[]): Prom
   return out;
 }
 
-/**
- * Hourly surface precipitation (mm/h) from one model on a set of points: { times (s), values[point][time] }.
- * Weight = number of points. Used for the planner's model precipitation overlay.
- */
-export async function fetchPrecip(pts: { lat: number; lon: number }[], model: string, hours: number) {
-  const url = new URL(`${BASE}/v1/forecast`);
-  url.searchParams.set("latitude", pts.map((p) => p.lat).join(","));
-  url.searchParams.set("longitude", pts.map((p) => p.lon).join(","));
-  url.searchParams.set("hourly", "precipitation");
-  url.searchParams.set("models", model);
-  url.searchParams.set("timeformat", "unixtime");
-  url.searchParams.set("forecast_hours", String(Math.min(PRED_FORECAST_HOURS, Math.max(1, Math.round(hours)))));
-  url.searchParams.set("cell_selection", "nearest");
-  if (KEY) url.searchParams.set("apikey", KEY);
-  const locs = await getLocations(url.toString(), pts.length);
-  const times = locs[0]?.hourly.time ?? [];
-  return { times, values: locs.map((l) => (l.hourly.precipitation ?? []) as (number | null)[]) };
-}

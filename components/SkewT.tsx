@@ -82,7 +82,7 @@ function buildProfile(samples: SoundingSample[], fill: SoundingSample[] = []): L
   samples.forEach((s) => add(s, true));
   lv.sort((a, b) => b.p - a.p);
   // Drop near-duplicate pressures (ascents and descents can overlap).
-  return lv.filter((l, i, a) => i === 0 || a[i - 1].p - l.p > 0.5);
+  return lv.filter((l, i, a) => i === 0 || a[i - 1].p - l.p > 0.05);
 }
 
 /** Linear-in-lnP interpolation of a field on the profile. */
@@ -314,10 +314,10 @@ export default function SkewT({ samples, fill, width = 320 }: { samples: Soundin
           <polygon key={`a${i}`} points={line(a.pts)} fill={a.pos ? "rgba(224,93,93,0.30)" : "rgba(80,140,230,0.28)"} stroke="none" />
         ))}
         {segs("td").map((r, i) => (
-          <polyline key={`td${i}`} points={line(r.pts)} stroke="#5fd37a" strokeWidth={r.measured ? 2 : 1.2} strokeDasharray={r.measured ? undefined : "5 3"} fill="none" />
+          <polyline key={`td${i}`} points={line(r.pts)} stroke="#5fd37a" strokeWidth={r.measured ? 1.6 : 1.2} strokeLinejoin="round" strokeDasharray={r.measured ? undefined : "5 3"} fill="none" />
         ))}
         {segs("t").map((r, i) => (
-          <polyline key={`t${i}`} points={line(r.pts)} stroke="#e05d5d" strokeWidth={r.measured ? 2 : 1.2} strokeDasharray={r.measured ? undefined : "5 3"} fill="none" />
+          <polyline key={`t${i}`} points={line(r.pts)} stroke="#e05d5d" strokeWidth={r.measured ? 1.6 : 1.2} strokeLinejoin="round" strokeDasharray={r.measured ? undefined : "5 3"} fill="none" />
         ))}
         {parcel && <polyline points={line(parcel.path.map((x) => [x.t, x.p]))} stroke="#e8eef3" strokeWidth={1.1} strokeDasharray="3 2" fill="none" />}
         {parcel && marker(parcel.lcl?.p, "LCL", "#5fd37a")}

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail } from "@/lib/ui/types";
 import { WIND_DZ, WIND_TOP, type AltPoint, type WindProfile } from "@/lib/store/types";
 import { altUnit, fmtAlt, fmtSpeed, toUserAlt, windDir, type Units } from "@/lib/ui/format";
+import { solarElevation } from "@/lib/sim/solar";
 
 /**
  * Altitude-vs-time flight planner (wide sheet over the map).
@@ -40,8 +41,15 @@ interface Props {
   setScrubT: (t: number | null) => void;
   modelPrecip: boolean;
   setModelPrecip: (v: boolean) => void;
+  modelCloud: boolean;
+  setModelCloud: (v: boolean) => void;
   precipInfo: string | null;
+  canCommand: boolean; // verified command code: editing and uplink controls
+  launchSoundings: "auto" | "0" | "1" | "2"; // pre-launch: the launch form's setting (re-runs the prediction)
+  setLaunchSoundings: (v: "auto" | "0" | "1" | "2") => void;
 }
+
+type SoundingsOpt = "auto" | "0" | "1" | "2";
 
 export default function PathPlanner(p: Props) {
   const { d, units, now, token } = p;
@@ -204,6 +212,45 @@ export default function PathPlanner(p: Props) {
     if (h !== horizonH) post(`/api/balloon/${d.id}/settings`, { horizonH: h }, `Predicting ${h} h ahead`);
   };
 
+  // Autonomous soundings per day: pre-launch it's the launch setting; in flight it's uplinked as a
+  // command (doesn't change the mode), shown as pending until the balloon reports it.
+  const liveSoundings: SoundingsOpt = d.state.auto?.soundings == null ? "auto" : (String(d.state.auto.soundings) as SoundingsOpt);
+  const [pendingSoundings, setPendingSoundings] = useState<SoundingsOpt | null>(null);
+  useEffect(() => {
+    if (pendingSoundings === liveSoundings) setPendingSoundings(null);
+  }, [liveSoundings, pendingSoundings]);
+  const soundingsValue: SoundingsOpt = p.preview ? p.launchSoundings : (pendingSoundings ?? liveSoundings);
+  const pickSoundings = async (v: SoundingsOpt) => {
+    if (p.preview) return p.setLaunchSoundings(v);
+    if (v === soundingsValue) return;
+    if (await post(`/api/balloon/${d.id}/command`, { type: "soundings", perDay: v === "auto" ? null : Number(v) }, `Soundings ${v === "auto" ? "automatic" : `${v}/day`} queued for the next pass`)) setPendingSoundings(v);
+  };
+
+  // Local day/night along the flight (flown track, then the forecast path), sampled every 10 minutes.
+  const nights = useMemo(() => {
+    const pos: [number, number, number][] = [
+      ...d.track.map((q) => [q[0], q[1], q[2]] as [number, number, number]),
+      ...(pred?.path ?? []).filter((q) => q[0] > (d.track.at(-1)?.[0] ?? -Infinity)).map((q) => [q[0], q[1], q[2]] as [number, number, number]),
+    ];
+    if (!pos.length) return [] as [number, number][];
+    const out: [number, number][] = [];
+    let k = 0;
+    let start: number | null = null;
+    const step = 10 * 60_000;
+    for (let t = t0; t <= t1; t += step) {
+      while (k < pos.length - 1 && pos[k + 1][0] <= t) k++;
+      const q = pos[k];
+      const night = solarElevation(q[1], q[2], t) < -0.0145; // sun below the horizon (refraction allowance)
+      if (night && start == null) start = t;
+      if (!night && start != null) {
+        out.push([start, t]);
+        start = null;
+      }
+    }
+    if (start != null) out.push([start, t1]);
+    return out;
+  }, [d.track, pred, t0, t1]);
+
   const yTicks = [0, 5000, 10000, 15000, 20000, 25000];
   const sel = suggestions.find((s) => s.id === p.selectedSuggestion);
   const landed = d.state.status === "landed";
@@ -215,7 +262,7 @@ export default function PathPlanner(p: Props) {
         <span className="k" style={{ textTransform: "none" }}>
           mode <b style={{ color: "var(--hi)" }}>{d.lastPacket?.mode ?? "—"}</b>
         </span>
-        {!p.preview && <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
+        {!p.preview && p.canCommand && <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
           Sim for
           <input className="in" style={{ width: 52 }} value={horizon} onChange={(e) => setHorizon(e.target.value)} onBlur={saveHorizon} onKeyDown={(e) => e.key === "Enter" && saveHorizon()} />h
         </label>}
@@ -231,13 +278,27 @@ export default function PathPlanner(p: Props) {
         <button className={`btn${p.modelPrecip ? " primary" : ""}`} onClick={() => p.setModelPrecip(!p.modelPrecip)} title="HRRR over the US for as long as its run goes, ECMWF beyond and elsewhere">
           MODEL PRECIP {p.modelPrecip ? "ON" : "OFF"}
         </button>
+        <button className={`btn${p.modelCloud ? " primary" : ""}`} onClick={() => p.setModelCloud(!p.modelCloud)} title="Model total cloud cover at the scrubbed time (faint): HRRR over the US, ECMWF elsewhere">
+          MODEL CLOUD {p.modelCloud ? "ON" : "OFF"}
+        </button>
+        <span className="k" style={{ textTransform: "none" }} title={p.preview ? "Autonomous soundings per day for this launch; changing it re-runs the prediction" : "Autonomous soundings per day, uplinked on the next pass (doesn't change the flight mode)"}>
+          soundings/day
+        </span>
+        <span className="seg">
+          {(["auto", "0", "1", "2"] as SoundingsOpt[]).map((v) => (
+            <button key={v} className={soundingsValue === v ? "on" : ""} disabled={busy || landed || (!p.preview && !p.canCommand)} onClick={() => pickSoundings(v)}>
+              {v === "auto" ? "AUTO" : v}
+            </button>
+          ))}
+        </span>
+        {!p.preview && pendingSoundings && <span className="k" style={{ textTransform: "none", color: "var(--amber)" }}>pending</span>}
         <span style={{ flex: 1 }} />
         {mode === "view" && p.preview && sel && (
           <span className="k" style={{ textTransform: "none", color: "#7dff9a" }}>
             {sel.kind === "fixed" ? `Tip: launch with a hold at ${fmtAlt(sel.cruise, units)} to fly this one` : "Dip paths follow autonomy after launch"}
           </span>
         )}
-        {mode === "view" && !p.preview && (
+        {mode === "view" && !p.preview && p.canCommand && (
           <>
             <button className="btn" disabled={landed} onClick={() => startPlan()}>EDIT PLAN</button>
             <button className="btn" disabled={landed} onClick={() => startPlan([[now, Math.round(d.state.alt)]])}>NEW PATH</button>
@@ -280,7 +341,10 @@ export default function PathPlanner(p: Props) {
             setHover(null);
           }}
         >
-          <rect x={ML} y={MT} width={W - ML - MR} height={HGT - MT - MB} fill="#0a131c" onClick={onBgClick} />
+          <rect x={ML} y={MT} width={W - ML - MR} height={HGT - MT - MB} fill="#0f1c29" onClick={onBgClick} />
+          {nights.map(([a, b]) => (
+            <rect key={`n${a}`} x={x(a)} y={MT} width={Math.max(0, x(b) - x(a))} height={HGT - MT - MB} fill="rgba(1, 4, 10, 0.6)" pointerEvents="none" />
+          ))}
           {yTicks.map((z) => (
             <g key={z}>
               <line x1={ML} x2={W - MR} y1={y(z)} y2={y(z)} stroke="#1c2b3b" />
@@ -415,7 +479,7 @@ export default function PathPlanner(p: Props) {
           {scrubT != null ? `T+${((scrubT - now) / H).toFixed(1)}h · ${new Date(scrubT).toISOString().slice(5, 16).replace("T", " ")}Z` : "scrub to see positions on the map"}
         </span>
         {scrubT != null && <button className="btn ghost" onClick={() => { setPlaying(false); setScrubT(null); }}>clear</button>}
-        {p.modelPrecip && p.precipInfo && <span className="k" style={{ textTransform: "none", color: "#9fd3a9" }}>{p.precipInfo}</span>}
+        {(p.modelPrecip || p.modelCloud) && p.precipInfo && <span className="k" style={{ textTransform: "none", color: "#9fd3a9" }}>{p.precipInfo}</span>}
       </div>
 
       <div className="planner-foot">
@@ -423,6 +487,7 @@ export default function PathPlanner(p: Props) {
         <span><i style={{ background: "#e8eef3" }} /> GFS forecast</span>
         <span><i style={{ background: "#7fc8ff" }} /> active plan</span>
         <span><i style={{ background: "#e05d5d" }} /> safe floor {d.floorOverride?.length ? "(operator)" : "(auto)"}</span>
+        <span><i style={{ background: "#03070f", height: 8, border: "1px solid #22344a" }} /> local night</span>
         {p.showSpaghetti && <span><i style={{ background: "#5fd37a" }} /> suggestions · click one</span>}
         {mode !== "view" && <span className="k" style={{ textTransform: "none" }}>drag points · click to add · double-click to delete · {altUnit(units)} shown on axis</span>}
         {sel && mode === "view" && (

@@ -345,10 +345,12 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
     s.lastVentAt = now;
   };
 
-  // Survival first: below the floor (or overloaded by ice/rain) and falling.
-  const floor = s.floor ?? s.ground + 1500;
+  // Survival first: below the floor (or overloaded by ice/rain) and falling. A manual plan has full
+  // authority: the operator may fly below the floor or bring the balloon down on purpose.
+  const manual = s.plan?.source === "manual";
+  const floor = manual ? -Infinity : (s.floor ?? s.ground + 1500);
   const loading = (s.ice ?? 0) + (s.water ?? 0);
-  if ((s.alt < floor - 200 && s.vz < -0.3) || (loading > 0.05 && s.vz < -2.5 && s.alt < floor + 3000)) {
+  if (!manual && (s.alt < floor - 200 && s.vz < -0.3) || (loading > 0.05 && s.vz < -2.5 && s.alt < floor + 3000)) {
     if (s.ballastQueue < 0.02 && s.ventRemaining <= 0) ballast(0.04);
     return;
   }
@@ -469,6 +471,7 @@ export type Command =
   | { type: "release_hold" }
   | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean }
   | { type: "auto"; soundings?: 0 | 1 | 2 | null; cruise?: number | null }
+  | { type: "soundings"; perDay: 0 | 1 | 2 | null } // autonomous soundings per day; doesn't change the mode
   | { type: "terminate" };
 
 export function applyCommand(s: BalloonState, c: Command) {
@@ -490,7 +493,7 @@ export function applyCommand(s: BalloonState, c: Command) {
       // Back to autonomous flight at the current altitude.
       s.hold = null;
       s.plan = null;
-      s.auto = { enabled: true, cruise: s.auto?.cruise ?? null, soundings: s.auto?.soundings ?? null };
+      s.auto = { ...s.auto, enabled: true, cruise: s.auto?.cruise ?? null, soundings: s.auto?.soundings ?? null };
       break;
     case "plan":
       s.hold = null;
@@ -502,10 +505,14 @@ export function applyCommand(s: BalloonState, c: Command) {
       s.hold = null;
       s.plan = null;
       s.auto = {
+        ...s.auto,
         enabled: true,
         cruise: c.cruise === undefined ? (s.auto?.cruise ?? null) : c.cruise,
         soundings: c.soundings === undefined ? (s.auto?.soundings ?? null) : c.soundings,
       };
+      break;
+    case "soundings":
+      s.auto = { ...(s.auto ?? { enabled: false, cruise: null }), soundings: c.perDay };
       break;
     case "terminate":
       s.hold = null;

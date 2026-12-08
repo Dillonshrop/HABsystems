@@ -4,9 +4,8 @@ import L from "leaflet";
 import { useEffect, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
-import type { PrecipWindow } from "@/lib/wx/precip";
 import { unwrap } from "@/lib/ui/format";
-import { renderPrecip, tilesFor } from "@/lib/ui/precip";
+import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/lib/ui/precip";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
@@ -40,6 +39,7 @@ interface Props {
   suggestKind: "dips" | "fixed";
   scrubT: number | null; // planner time scrubber: show where the balloon (and suggestions) would be
   modelPrecip: boolean; // model precipitation overlay at scrubT
+  modelCloud: boolean; // model cloud cover overlay at scrubT (low opacity)
   onPrecipInfo?: (text: string | null) => void;
 }
 
@@ -71,10 +71,10 @@ export default function FleetMap(props: Props) {
   const radarLayer = useRef<L.TileLayer | null>(null);
   const cloudLayer = useRef<L.LayerGroup | null>(null);
   const scrubLayer = useRef<L.LayerGroup | null>(null);
-  const precipLayers = useRef(new Map<string, L.ImageOverlay>());
-  const [viewTick, setViewTick] = useState(0);
-  const precipCache = useRef(new Map<string, { at: number; w: PrecipWindow | null; loading: boolean }>());
-  const [precipTick, setPrecipTick] = useState(0);
+  const precipModel = useRef<MercImageLayer | null>(null);
+  const cloudModel = useRef<MercImageLayer | null>(null);
+  const [frames, setFrames] = useState<ModelFrames | null>(null);
+  const [frameInfo, setFrameInfo] = useState<{ precip?: string; cloud?: string }>({});
   const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion });
   cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion };
   const centered = useRef<string | null>(null);
@@ -98,7 +98,6 @@ export default function FleetMap(props: Props) {
       if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
       else cb.current.onDeselect();
     });
-    m.on("moveend", () => setViewTick((n) => n + 1));
     map.current = m;
     return () => {
       m.remove();
@@ -358,83 +357,55 @@ export default function FleetMap(props: Props) {
     }
   }, [detail, selected, props.scrubT, showSpaghetti, selectedSuggestion, props.suggestKind]);
 
-  // Model precipitation at scrubT across the map: every precipitation tile in view (up to 8, nearest the
-  // balloon's forecast position first), so precipitation can be compared with where the balloon will be.
+  // Model precipitation / cloud at scrubT, global: ECMWF 0.25° everywhere, HRRR 3 km over the US where its
+  // runs reach that hour. Frames are full-resolution Mercator images drawn into map tiles.
+  useEffect(() => {
+    if (!props.modelPrecip && !props.modelCloud) return;
+    let stop = false;
+    const load = () =>
+      fetch("/api/wx/frames")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((f: ModelFrames | null) => !stop && f && !("error" in f) && setFrames(f))
+        .catch(() => {});
+    load();
+    const id = setInterval(load, 10 * 60_000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+    };
+  }, [props.modelPrecip, props.modelCloud]);
+
   useEffect(() => {
     const m = map.current;
-    const layers = precipLayers.current;
-    const clearAll = () => {
-      for (const l of layers.values()) l.remove();
-      layers.clear();
-    };
-    const { scrubT, modelPrecip, onPrecipInfo } = props;
-    if (!m || !modelPrecip || !detail || detail.id !== selected) {
-      clearAll();
-      onPrecipInfo?.(null);
-      return;
-    }
+    if (!m) return;
+    const { scrubT, onPrecipInfo } = props;
     const t = scrubT ?? Date.now();
-    const fp = detail.prediction?.path ?? [];
-    const ll = unwrap(fp.map((p) => [p[1], p[2]] as [number, number]));
-    const up = fp.map((p, i) => [p[0], ll[i][0], ll[i][1], p[3]] as PathPoint);
-    const q = pathAt(up, t) ?? up[0] ?? [t, detail.state.lat, detail.state.lon, 0];
-    const b = m.getBounds();
-    const tiles = tilesFor(b.getSouth(), b.getWest(), b.getNorth(), b.getEast(), q[1], q[2] + displayShift(up));
-    const cache = precipCache.current;
-    // Fetch one missing/stale tile at a time (the server spends a shared request budget).
-    const inflight = [...cache.values()].some((c) => c.loading);
-    const want = new Set<string>();
-    const sources = new Set<string>();
-    let validAt = 0;
-    let waiting = 0;
-    let fetchedOne = inflight;
-    for (const tl of tiles) {
-      const key = `${tl.lat}:${tl.lon}`;
-      want.add(key);
-      const hit = cache.get(key);
-      const stale = !hit || (!hit.loading && (hit.w?.pending ? Date.now() - hit.at > 60_000 : Date.now() - hit.at > 30 * 60_000));
-      if (stale && !fetchedOne) {
-        fetchedOne = true;
-        cache.set(key, { at: Date.now(), w: hit?.w ?? null, loading: true });
-        fetch(`/api/wx/precip?lat=${tl.lat}&lon=${tl.lon}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((w: PrecipWindow | null) => cache.set(key, { at: Date.now(), w, loading: false }))
-          .catch(() => cache.set(key, { at: Date.now(), w: null, loading: false }))
-          .finally(() => setPrecipTick((n) => n + 1));
+    const apply = (ref: React.MutableRefObject<MercImageLayer | null>, on: boolean, layer: ModelLayer, opacity: number, z: number) => {
+      if (!on || !frames) {
+        ref.current?.remove();
+        ref.current = null;
+        return;
       }
-      const w = cache.get(key)?.w;
-      if (!w || w.pending) waiting++;
-      const img = w ? renderPrecip(w, t) : null;
-      const old = layers.get(key);
-      if (!img) {
-        old?.remove();
-        layers.delete(key);
-        continue;
-      }
-      img.source.split(" + ").forEach((x) => sources.add(x));
-      validAt = img.validAt;
-      if (old) {
-        old.setUrl(img.url);
-        old.setBounds(L.latLngBounds(img.bounds));
-      } else {
-        layers.set(key, L.imageOverlay(img.url, img.bounds, { pane: "wx", opacity: 0.8, interactive: false, attribution: "Model precip: ECMWF, NOAA HRRR via Open-Meteo" }).addTo(m));
-      }
-    }
-    for (const [k, l] of layers) {
-      if (!want.has(k)) {
-        l.remove();
-        layers.delete(k);
-      }
-    }
-    const when = validAt ? ` · valid ${new Date(validAt).toISOString().slice(5, 13).replace("T", " ")}Z` : "";
-    const src = sources.size ? `${[...sources].join(" + ")} precip${when}` : "model precipitation";
-    onPrecipInfo?.(`${src}${waiting ? ` · loading ${waiting} of ${tiles.length} areas` : ""}`);
-    // Pending tiles (request budget) are retried on a timer.
-    if (waiting && !fetchedOne) {
-      const id = setTimeout(() => setPrecipTick((n) => n + 1), 15_000);
-      return () => clearTimeout(id);
-    }
-  }, [detail, selected, props.scrubT, props.modelPrecip, precipTick, viewTick]);
+      if (!ref.current) ref.current = new MercImageLayer({ pane: "wx", opacity, zIndex: z, tileSize: 256, updateWhenZooming: false }).addTo(m);
+      const list = framesAt(frames, t, layer);
+      if (!list.length) setFrameInfo((s) => ({ ...s, [layer]: `no model ${layer} for this time` }));
+      ref.current.setFrames(list, (ok) => {
+        const models = [...new Set(ok.map((x) => (x.model === "HRRR" ? "HRRR 3 km" : "ECMWF 0.25°")))].join(" + ");
+        const v = ok[ok.length - 1]?.validAt; // HRRR (hourly) when present, else ECMWF
+        setFrameInfo((s) => ({ ...s, [layer]: ok.length ? `${layer === "precip" ? "precip" : "cloud"}: ${models} · valid ${new Date(v).toISOString().slice(5, 13).replace("T", " ")}Z` : "" }));
+      });
+    };
+    apply(cloudModel, props.modelCloud, "cloud", 0.3, 1);
+    apply(precipModel, props.modelPrecip, "precip", 0.85, 2);
+    if (!props.modelPrecip && !props.modelCloud) onPrecipInfo?.(null);
+    else if (!frames) onPrecipInfo?.("loading model runs…");
+  }, [props.scrubT, props.modelPrecip, props.modelCloud, frames]);
+
+  useEffect(() => {
+    if (!frames || (!props.modelPrecip && !props.modelCloud)) return;
+    const txt = [props.modelPrecip ? frameInfo.precip : "", props.modelCloud ? frameInfo.cloud : ""].filter(Boolean).join(" · ");
+    props.onPrecipInfo?.(txt || "loading model frame…");
+  }, [frameInfo, frames, props.modelPrecip, props.modelCloud]);
 
   // Launch point marker.
   useEffect(() => {

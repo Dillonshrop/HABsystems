@@ -37,15 +37,40 @@ export default function Ops() {
   const [suggestKind, setSuggestKind] = useState<"dips" | "fixed">("dips");
   const [scrubT, setScrubT] = useState<number | null>(null);
   const [modelPrecip, setModelPrecip] = useState(false);
+  const [modelCloud, setModelCloud] = useState(false);
+  const [tokenStatus, setTokenStatus] = useState<"none" | "checking" | "ok" | "bad">("none");
+  const [launchSoundings, setLaunchSoundings] = useState<"auto" | "0" | "1" | "2">("auto");
   const [precipInfo, setPrecipInfo] = useState<string | null>(null);
   const [preview, setPreview] = useState<BalloonRecord | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
   const [now, setNow] = useState(0); // set after mount to avoid a hydration mismatch
   const [err, setErr] = useState<string | null>(null);
 
+  // The command code is checked with the server; a correct one is kept on this device for future
+  // sessions and unlocks the command controls (the API still checks it on every command).
+  const verifySeq = useRef(0);
+  const verifyToken = useCallback(async (t: string) => {
+    const seq = ++verifySeq.current;
+    setTokenStatus("checking");
+    try {
+      const r = await fetch("/api/auth", { method: "POST", headers: { "x-ops-token": t }, cache: "no-store" });
+      if (!r.ok) throw new Error(`auth ${r.status}`);
+      const ok = (await r.json()).ok === true;
+      if (seq !== verifySeq.current) return;
+      if (ok) localStorage.setItem("hab.token", t);
+      else if (localStorage.getItem("hab.token") === t) localStorage.removeItem("hab.token");
+      setTokenStatus(ok ? "ok" : t ? "bad" : "none");
+    } catch {
+      // Offline: keep a stored code usable rather than locking the operator out.
+      if (seq === verifySeq.current) setTokenStatus(t && localStorage.getItem("hab.token") === t ? "ok" : t ? "bad" : "none");
+    }
+  }, []);
+
   useEffect(() => {
     setUnits((localStorage.getItem("hab.units") as Units) || "imperial");
-    setToken(localStorage.getItem("hab.token") || "");
+    const stored = localStorage.getItem("hab.token") || "";
+    setToken(stored);
+    verifyToken(stored);
     setShowSpaghetti(localStorage.getItem("hab.suggestions") === "on");
     setMapStyle((localStorage.getItem("hab.map") as MapStyle) || "dark");
     setRadar(localStorage.getItem("hab.radar") === "on");
@@ -74,10 +99,18 @@ export default function Ops() {
   useEffect(() => {
     reloadSites();
   }, [reloadSites]);
+  const verifyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveToken = (t: string) => {
     setToken(t);
-    localStorage.setItem("hab.token", t);
+    if (verifyTimer.current) clearTimeout(verifyTimer.current);
+    verifyTimer.current = setTimeout(() => verifyToken(t), 400);
   };
+  const forgetToken = () => {
+    localStorage.removeItem("hab.token");
+    setToken("");
+    verifyToken("");
+  };
+  const canCommand = tokenStatus === "ok";
 
   const loadFleet = useCallback(async () => {
     try {
@@ -180,6 +213,7 @@ export default function Ops() {
         suggestKind={suggestKind}
         scrubT={plannerOpen ? scrubT : null}
         modelPrecip={plannerOpen && modelPrecip}
+        modelCloud={plannerOpen && modelCloud}
         onPrecipInfo={setPrecipInfo}
       />
 
@@ -230,6 +264,9 @@ export default function Ops() {
               }}
               plannerOpen={plannerOpen}
               setPlannerOpen={setPlannerOpen}
+              soundings={launchSoundings}
+              setSoundings={setLaunchSoundings}
+              canCommand={canCommand}
               onLaunched={async (id) => {
                 setLaunching(false);
                 setLaunchPoint(null);
@@ -252,6 +289,7 @@ export default function Ops() {
                 setPlannerOpen={setPlannerOpen}
                 showSpaghetti={showSpaghetti}
                 setShowSpaghetti={saveSpaghetti}
+                canCommand={canCommand}
               />
             )
           )}
@@ -277,7 +315,12 @@ export default function Ops() {
           setScrubT={setScrubT}
           modelPrecip={modelPrecip}
           setModelPrecip={setModelPrecip}
+          modelCloud={modelCloud}
+          setModelCloud={setModelCloud}
           precipInfo={precipInfo}
+          canCommand={canCommand}
+          launchSoundings={launchSoundings}
+          setLaunchSoundings={setLaunchSoundings}
         />
       )}
 
@@ -296,6 +339,8 @@ export default function Ops() {
         setUnits={saveUnits}
         token={token}
         setToken={saveToken}
+        tokenStatus={tokenStatus}
+        forgetToken={forgetToken}
         mapStyle={mapStyle}
         setMapStyle={saveMapStyle}
         radar={radar}

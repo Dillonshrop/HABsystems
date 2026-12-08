@@ -37,11 +37,14 @@ interface Props {
   setPlannerOpen: (v: boolean) => void;
   showSpaghetti: boolean;
   setShowSpaghetti: (v: boolean) => void;
+  canCommand: boolean; // a verified command code is saved on this device
 }
 
 export default function MissionPanel(props: Props) {
   const { d, units, now, token, setToken, onClose, onChanged } = props;
   const [tab, setTab] = useState<Tab>("mission");
+  const tabs: Tab[] = props.canCommand ? ["mission", "soundings", "command"] : ["mission", "soundings"];
+  const shown = tabs.includes(tab) ? tab : "mission";
   return (
     <div className="side-scroll">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -49,15 +52,25 @@ export default function MissionPanel(props: Props) {
         <button className="btn ghost" onClick={onClose} aria-label="Close">x</button>
       </div>
       <div className="tabs">
-        {(["mission", "soundings", "command"] as Tab[]).map((t) => (
-          <button key={t} className={`tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)}>
+        {tabs.map((t) => (
+          <button key={t} className={`tab${shown === t ? " on" : ""}`} onClick={() => setTab(t)}>
             {t === "mission" ? "MISSION CONTROL" : t.toUpperCase()}
           </button>
         ))}
       </div>
-      {tab === "mission" && <Mission d={d} units={units} now={now} />}
-      {tab === "soundings" && <Soundings d={d} units={units} />}
-      {tab === "command" && (
+      {shown === "mission" && !props.canCommand && (
+        <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+          <button className={`btn${props.plannerOpen ? " primary" : ""}`} style={{ flex: 1 }} onClick={() => props.setPlannerOpen(!props.plannerOpen)}>
+            {props.plannerOpen ? "CLOSE PATH PLANNER" : "OPEN PATH PLANNER"}
+          </button>
+          <button className={`btn${props.showSpaghetti ? " primary" : ""}`} onClick={() => props.setShowSpaghetti(!props.showSpaghetti)}>
+            SUGGESTIONS {props.showSpaghetti ? "ON" : "OFF"}
+          </button>
+        </div>
+      )}
+      {shown === "mission" && <Mission d={d} units={units} now={now} />}
+      {shown === "soundings" && <Soundings d={d} units={units} />}
+      {shown === "command" && (
         <CommandDesk
           d={d}
           units={units}
@@ -316,11 +329,11 @@ function CommandDesk({
 
   const num = (s: string, lo: number, hi: number, what: string) => {
     const n = Number(s);
-    if (!Number.isFinite(n) || n < lo || n > hi) {
-      setMsg({ ok: false, text: `${what} must be ${lo}–${hi}` });
+    if (!Number.isFinite(n)) {
+      setMsg({ ok: false, text: `${what}: enter a number` });
       return null;
     }
-    return n;
+    return Math.max(lo, Math.min(hi, n)); // manual commands are clamped to what the hardware can do, never refused
   };
 
   const nextPass = Math.ceil(now / 60000) * 60000;
@@ -373,7 +386,7 @@ function CommandDesk({
         </div>
         <div style={{ display: "flex", gap: 4 }}>
           <input className="in" value={drop} onChange={(e) => setDrop(e.target.value)} aria-label="Ballast grams" />
-          <button className="btn" disabled={busy || landed} onClick={() => { const n = num(drop, 1, 5000, "Ballast grams"); if (n) send({ type: "ballast", grams: n }, `Drop ${n}g`); }}>
+          <button className="btn" disabled={busy || landed} onClick={() => { const n = num(drop, 1, 20000, "Ballast grams"); if (n) send({ type: "ballast", grams: n }, `Drop ${n}g`); }}>
             DROP g
           </button>
         </div>
@@ -393,9 +406,9 @@ function CommandDesk({
             className="btn primary"
             disabled={busy || landed}
             onClick={() => {
-              const a = num(holdAlt, 1, 100000, "Hold altitude");
+              const a = num(holdAlt, 0, 140000, "Hold altitude");
               const b = num(band, 1, 10000, "Band");
-              if (a && b) send({ type: "hold", altitude: Math.round(fromUserAlt(a, units)), band: Math.round(fromUserAlt(b, units)), aggressive: aggr }, aggr ? "Manoeuvre" : "Hold");
+              if (a != null && b) send({ type: "hold", altitude: Math.round(fromUserAlt(a, units)), band: Math.round(fromUserAlt(b, units)), aggressive: aggr }, aggr ? "Manoeuvre" : "Hold");
             }}
           >
             HOLD
@@ -472,12 +485,6 @@ function CommandDesk({
           </tbody>
         </table>
       )}
-
-      <div className="sep" />
-      <div className="field">
-        <span className="k">Ops token</span>
-        <input className="in" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Required in production" />
-      </div>
     </div>
   );
 }
@@ -496,6 +503,8 @@ function describe(c: BalloonDetail["commands"][number]["command"], units: Units)
       return `PLAN ${c.points.length} pts${c.aggressive ? " · manoeuvre" : ""}`;
     case "auto":
       return `AUTONOMY${c.soundings != null ? ` · ${c.soundings}/day` : ""}`;
+    case "soundings":
+      return `SOUNDINGS ${c.perDay == null ? "AUTO" : `${c.perDay}/day`}`;
     case "terminate":
       return "TERMINATE";
   }

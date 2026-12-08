@@ -24,6 +24,8 @@ interface Props {
   setUnits: (u: Units) => void;
   token: string;
   setToken: (t: string) => void;
+  tokenStatus: "none" | "checking" | "ok" | "bad";
+  forgetToken: () => void;
   mapStyle: MapStyle;
   setMapStyle: (s: MapStyle) => void;
   radar: boolean;
@@ -191,7 +193,7 @@ function Data() {
   );
 }
 
-function Settings({ units, setUnits, token, setToken }: Props) {
+function Settings({ units, setUnits, token, setToken, tokenStatus, forgetToken }: Props) {
   return (
     <div>
       <div className="k" style={{ marginBottom: 6 }}>Units</div>
@@ -200,8 +202,19 @@ function Settings({ units, setUnits, token, setToken }: Props) {
       <div className="sep" />
       <div className="field">
         <span className="k">Command code (ops token)</span>
-        <input className="in" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Needed to launch, command, edit plans and sites" />
+        <input className="in" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Unlocks the Command tab, launches, plan edits and sites" autoComplete="off" />
       </div>
+      <div className="k" style={{ marginTop: 6, textTransform: "none", color: tokenStatus === "ok" ? "var(--green)" : tokenStatus === "bad" ? "var(--red)" : undefined }}>
+        {tokenStatus === "ok" && "Verified · command access unlocked. Saved on this device for future sessions."}
+        {tokenStatus === "bad" && "Not recognised. Command controls stay hidden."}
+        {tokenStatus === "checking" && "Checking…"}
+        {tokenStatus === "none" && "Without the code the fleet is view-only."}
+      </div>
+      {tokenStatus === "ok" && (
+        <button className="btn ghost" style={{ marginTop: 6 }} onClick={forgetToken}>
+          Forget code on this device
+        </button>
+      )}
     </div>
   );
 }

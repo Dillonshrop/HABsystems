@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { altUnit, fmtAlt, fromUserAlt, type Units } from "@/lib/ui/format";
 import type { BalloonRecord } from "@/lib/store/types";
 import type { Site } from "./MenuDrawer";
@@ -19,9 +19,13 @@ interface Props {
   onPreview: (rec: BalloonRecord | null) => void;
   plannerOpen: boolean;
   setPlannerOpen: (v: boolean) => void;
+  soundings: "auto" | "0" | "1" | "2"; // shared with the planner, which can change it on the prediction
+  setSoundings: (v: "auto" | "0" | "1" | "2") => void;
+  canCommand: boolean;
 }
 
-export default function LaunchPanel({ point, setPoint, token, setToken, units, sites, reloadSites, onClose, onLaunched, preview, onPreview, plannerOpen, setPlannerOpen }: Props) {
+export default function LaunchPanel(props: Props) {
+  const { point, setPoint, token, setToken, units, sites, reloadSites, onClose, onLaunched, preview, onPreview, plannerOpen, setPlannerOpen, soundings, setSoundings, canCommand } = props;
   const [launchAt, setLaunchAt] = useState(""); // datetime-local, UTC; empty = now
   const [horizonH, setHorizonH] = useState("72");
   const [predicting, setPredicting] = useState(false);
@@ -43,7 +47,6 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
   const [site, setSite] = useState("");
   const [freeLift, setFreeLift] = useState("25");
   const [ballast, setBallast] = useState("4.0");
-  const [soundings, setSoundings] = useState<"auto" | "0" | "1" | "2">("auto");
   const [profile, setProfile] = useState<"standard" | "strat">("standard");
   const pickProfile = (v: "standard" | "strat") => {
     setProfile(v);
@@ -132,6 +135,15 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
       setPredicting(false);
     }
   }
+
+  // Changing soundings per day (here or in the planner) re-runs an open prediction.
+  const lastSoundings = useRef(soundings);
+  useEffect(() => {
+    if (lastSoundings.current === soundings) return;
+    lastSoundings.current = soundings;
+    if (preview && !predicting) predict();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [soundings]);
 
   async function go() {
     setErr(null);
@@ -257,10 +269,14 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
       </button>
       {preview?.prediction && <PreviewSummary rec={preview} units={units} plannerOpen={plannerOpen} setPlannerOpen={setPlannerOpen} onClear={() => onPreview(null)} />}
 
-      <div className="field" style={{ margin: "12px 0" }}>
-        <span className="k">Ops token</span>
-        <input className="in" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Required in production" />
-      </div>
+      {canCommand ? (
+        <div className="k" style={{ margin: "12px 0", textTransform: "none", color: "var(--green)" }}>Command code verified on this device.</div>
+      ) : (
+        <div className="field" style={{ margin: "12px 0" }}>
+          <span className="k">Command code (or save it in Menu › Settings)</span>
+          <input className="in" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Required to predict and launch" autoComplete="off" />
+        </div>
+      )}
 
       <button className="btn primary" style={{ width: "100%", padding: 9 }} disabled={busy} onClick={go}>
         {busy ? "LAUNCHING…" : "LAUNCH NOW"}

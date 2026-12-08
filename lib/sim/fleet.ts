@@ -139,32 +139,68 @@ function updatePower(rec: BalloonRecord, seconds: number) {
   rec.power.batteryWh = Math.min(rec.power.capacityWh, Math.max(0, rec.power.batteryWh + (net * seconds) / 3600));
 }
 
-const sample = (z: number, e: ReturnType<typeof envAt>): SoundingSample => [
-  Math.round(z),
-  +e.T.toFixed(2),
-  +e.u.toFixed(2),
-  +e.v.toFixed(2),
-  Math.round(e.P),
-  Number.isFinite(e.rh) ? Math.round(Math.max(1, Math.min(100, e.rh + (Math.random() - 0.5) * 3))) : undefined,
-];
+const SOUNDING_DZ = 50; // m between samples while climbing or descending
+const SOUNDING_DZ_OLD = 150; // older soundings are thinned to this (keeps the record small)
 
-/** Profiles measured on every climb or descent (sounding dips, launch ascent, night sag). */
-function recordSounding(rec: BalloonRecord, col: EnvColumn | null) {
+/**
+ * Fine vertical structure a radiosonde resolves but model levels don't: thin warm/cool and moist/dry
+ * layers (a few tenths of a kelvin, a few % RH) at 100 m – 2 km scales, fixed for each sounding.
+ */
+function microstructure(z: number, seed: number): [number, number] {
+  let dT = 0;
+  let dR = 0;
+  for (let k = 0; k < 5; k++) {
+    const lam = 110 * 1.9 ** k;
+    const r = Math.sin(seed * 12.9898 + k * 78.233) * 43758.5453;
+    const ph = (r - Math.floor(r)) * 2 * Math.PI;
+    dT += (Math.sin((2 * Math.PI * z) / lam + ph) * 0.22) / Math.sqrt(k + 1);
+    dR += (Math.sin((2 * Math.PI * z) / (lam * 1.3) + 1.7 * ph) * 2.6) / Math.sqrt(k + 1);
+  }
+  return [dT, dR];
+}
+
+const sample = (z: number, e: ReturnType<typeof envAt>, seed?: number): SoundingSample => {
+  const [dT, dR] = seed == null ? [0, 0] : microstructure(z, seed);
+  return [
+    Math.round(z),
+    +(e.T + dT).toFixed(2),
+    +e.u.toFixed(2),
+    +e.v.toFixed(2),
+    Math.round(e.P),
+    Number.isFinite(e.rh) ? Math.round(Math.max(1, Math.min(100, e.rh * (1 + dR / 50) + dR + (Math.random() - 0.5) * 2))) : undefined,
+  ];
+};
+
+function thin(samples: SoundingSample[], dz: number) {
+  const out: SoundingSample[] = [];
+  for (const x of samples) if (!out.length || Math.abs(x[0] - out[out.length - 1][0]) >= dz) out.push(x);
+  if (samples.length && out[out.length - 1] !== samples[samples.length - 1]) out.push(samples[samples.length - 1]);
+  return out;
+}
+
+/** Profiles measured on every climb or descent (sounding dips, launch ascent, night sag), every 50 m. */
+function recordSounding(rec: BalloonRecord, col: EnvColumn | null, t: number) {
   const s = rec.state;
   const kind = s.vz > 0.2 ? "ascent" : s.vz < -0.2 ? "descent" : null;
   if (!kind || s.status === "landed") return;
   let cur = rec.soundings[rec.soundings.length - 1];
-  if (!cur || cur.kind !== kind || s.t - (cur.end ?? cur.start) > 30 * MIN) {
-    cur = { kind, start: s.t, end: s.t, lat: +s.lat.toFixed(3), lon: +s.lon.toFixed(3), samples: [] };
+  const fresh = !cur || cur.kind !== kind || t - (cur.end ?? cur.start) > 30 * MIN;
+  if (!fresh) {
+    const last = cur.samples[cur.samples.length - 1];
+    cur.end = t;
+    if (last && Math.abs(last[0] - s.alt) < SOUNDING_DZ) return;
+  } else {
+    cur = { kind, start: t, end: t, lat: +s.lat.toFixed(3), lon: +s.lon.toFixed(3), samples: [] };
     rec.soundings.push(cur);
-    // Keep the last few profiles that spanned at least 1.5 km (plus whatever is in progress).
+    // Keep the last few profiles that spanned at least 1.5 km (plus the one in progress); thin older ones.
     const deep = (x: typeof cur) => x.samples.length > 1 && Math.abs(x.samples[x.samples.length - 1][0] - x.samples[0][0]) > 1500;
-    rec.soundings = rec.soundings.filter((x, i, a) => i === a.length - 1 || deep(x)).slice(-8);
+    rec.soundings = rec.soundings.filter((x, i, a) => i === a.length - 1 || deep(x)).slice(-6);
+    rec.soundings.forEach((x, i, a) => {
+      if (i < a.length - 2) x.samples = thin(x.samples, SOUNDING_DZ_OLD);
+    });
   }
-  const e = envAt(col, s.alt);
-  const last = cur.samples[cur.samples.length - 1];
-  if (cur.samples.length < 3000 && (!last || Math.abs(last[0] - s.alt) >= 40)) cur.samples.push(sample(s.alt, e));
-  cur.end = s.t;
+  if (cur.samples.length >= 3000) return;
+  cur.samples.push(sample(s.alt, envAt(col, s.alt), cur.start / MIN));
   // GFS below the lowest measured point, so the parcel can be lifted from the surface.
   const lowest = Math.min(...cur.samples.map((x) => x[0]));
   if (col && (!cur.fill || s.alt <= lowest)) {
@@ -282,12 +318,14 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     const seconds = (chunkEnd - s.t) / 1000;
     const n = Math.max(1, Math.round(seconds / DT));
     const w = stepWx(wx);
-    for (let i = 0; i < n; i++) step(s, rec.params, col, seconds / n, w);
+    for (let i = 0; i < n; i++) {
+      step(s, rec.params, col, seconds / n, w);
+      recordSounding(rec, col, s.t);
+    }
     s.t = chunkEnd;
     updatePower(rec, seconds);
 
     if (s.t % MIN === 0) {
-      recordSounding(rec, col);
       track.push({
         balloonId: rec.id,
         t: s.t,
@@ -634,7 +672,7 @@ async function buildLaunch(input: LaunchInput, id: string, t: number, kind: "tru
   const groundT = col ? envAt(col, ground).T : standardAtmosphere(ground).T;
 
   const state = initialState({ t, lat, lon, ground, params, ballast, freeLift, groundT });
-  if (input.holdAltitude) applyCommand(state, { type: "hold", altitude: num(input.holdAltitude, 1000, 30000, 15000) });
+  if (input.holdAltitude) applyCommand(state, { type: "hold", altitude: clampNum(input.holdAltitude, 0, 40000, 15000) });
   if (input.soundings !== undefined && state.auto) state.auto.soundings = input.soundings;
   if (strat && state.auto) state.auto.band = { ...STRAT_BAND };
 
@@ -686,36 +724,46 @@ export async function previewLaunch(input: LaunchInput & { launchAt?: number; ho
 function soundingsArg(x: unknown): 0 | 1 | 2 | null | undefined {
   if (x === undefined) return undefined;
   if (x === null || x === "auto") return null;
-  const n = num(x, 0, 2, NaN);
-  return Math.round(n) as 0 | 1 | 2;
+  const n = clampNum(x, 0, 2, NaN);
+  return Number.isFinite(n) ? (Math.round(n) as 0 | 1 | 2) : null;
+}
+
+/** Manual commands have full authority: numbers are clamped to what the hardware can do, never rejected. */
+function clampNum(x: unknown, lo: number, hi: number, def: number) {
+  const n = typeof x === "number" ? x : typeof x === "string" && x.trim() ? Number(x) : NaN;
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
 }
 
 export function parseCommand(body: unknown): Command {
   const b = body as Record<string, unknown>;
   switch (b?.type) {
     case "vent":
-      return { type: "vent", seconds: num(b.seconds, 1, 600, NaN) };
+      return { type: "vent", seconds: clampNum(b.seconds, 1, 600, 10) };
     case "ballast":
-      return { type: "ballast", grams: num(b.grams, 1, 5000, NaN) };
+      return { type: "ballast", grams: clampNum(b.grams, 1, 20000, 50) };
     case "hold":
-      return { type: "hold", altitude: num(b.altitude, 1000, 30000, NaN), band: num(b.band, 50, 3000, 300), aggressive: b.aggressive === true };
+      return { type: "hold", altitude: clampNum(b.altitude, 0, 40000, 15000), band: clampNum(b.band, 50, 3000, 300), aggressive: b.aggressive === true };
     case "release_hold":
       return { type: "release_hold" };
     case "plan": {
-      if (!Array.isArray(b.points) || b.points.length < 1 || b.points.length > 400) throw new Error("plan needs 1–400 points");
       const now = Date.now();
-      const points = (b.points as unknown[]).map((p) => {
-        if (!Array.isArray(p) || p.length !== 2) throw new Error("plan points are [t ms, altitude m]");
-        return [num(p[0], now - 6 * H, now + 10 * 86400_000, NaN), num(p[1], 1000, 30000, NaN)] as [number, number];
-      });
-      return { type: "plan", points, band: num(b.band, 100, 5000, 800), aggressive: b.aggressive === true };
+      const raw = Array.isArray(b.points) ? (b.points as unknown[]) : [];
+      const points = raw
+        .filter((p): p is unknown[] => Array.isArray(p) && p.length >= 2)
+        .map((p) => [clampNum(p[0], now - 6 * H, now + 10 * 86400_000, NaN), clampNum(p[1], 0, 40000, NaN)] as [number, number])
+        .filter(([t, z]) => Number.isFinite(t) && Number.isFinite(z))
+        .slice(0, 400);
+      if (!points.length) throw new Error("the plan has no points");
+      return { type: "plan", points, band: clampNum(b.band, 100, 5000, 800), aggressive: b.aggressive === true };
     }
     case "auto":
       return {
         type: "auto",
         soundings: soundingsArg(b.soundings),
-        cruise: b.cruise === undefined ? undefined : b.cruise === null ? null : num(b.cruise, 5000, 30000, NaN),
+        cruise: b.cruise === undefined ? undefined : b.cruise === null ? null : clampNum(b.cruise, 1000, 40000, 15000),
       };
+    case "soundings":
+      return { type: "soundings", perDay: soundingsArg(b.perDay) ?? null };
     case "terminate":
       return { type: "terminate" };
     default:
@@ -770,7 +818,7 @@ export async function updateSettings(id: string, body: unknown) {
       rec.floorOverride = (b.floorOverride as unknown[])
         .map((p) => {
           if (!Array.isArray(p) || p.length !== 2) throw new Error("floor points are [t ms, altitude m]");
-          return [num(p[0], 0, 4e12, NaN), num(p[1], 0, 25000, NaN)] as AltPoint;
+          return [clampNum(p[0], 0, 4e12, 0), clampNum(p[1], 0, 40000, 0)] as AltPoint;
         })
         .sort((x, y) => x[0] - y[0]);
     }
