@@ -45,6 +45,9 @@ export interface Packet {
   floor?: number; // m, safe floor in use
   mode?: "auto" | "suggested" | "plan" | "maneuver" | "hold" | "free" | "terminated" | "landed";
   nextSounding?: number | null; // ms, synoptic time of the next planned dip
+  linkMin?: number; // minutes between satcom passes at this packet
+  nextPass?: number; // ms, when the balloon will next talk
+  sunInH?: number | null; // hours until the panels out-produce the load again (0 = now, null = not within 36 h)
   /**
    * Radiosondes: 1 s telemetry. The sim runs a sonde up to RADIOSONDE_LEAD ahead of the clock (it takes no
    * commands), and viewers reveal each frame when its second arrives.
@@ -55,6 +58,8 @@ export interface Packet {
 export interface Power {
   batteryWh: number;
   capacityWh: number;
+  linkMin?: number; // minutes between satcom passes (telemetry down, commands up); stretched when power is short
+  nextPass?: number; // ms, next satcom pass
 }
 
 /** [t ms, lat, lon, alt m] */

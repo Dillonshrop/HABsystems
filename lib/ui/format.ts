@@ -64,6 +64,16 @@ export function unwrap(pts: [number, number][]): [number, number][] {
   return out;
 }
 
+/** Fleet marker colours: in service, battery under 25 %, below the safe floor. */
+export const HEALTH_COLOR = { ok: "#3ddc6e", low: "#f2d43a", floor: "#ff4d4d" } as const;
+export function healthColor(h: "ok" | "low" | "floor" | null | undefined) {
+  return h ? HEALTH_COLOR[h] : "#6b7682";
+}
+export function healthText(b: { health?: "ok" | "low" | "floor" | null; batteryPct?: number; linkMin?: number }) {
+  const link = b.linkMin && b.linkMin > 1 ? ` · talking every ${b.linkMin} min` : "";
+  return b.health === "floor" ? `below its safe floor${link}` : b.health === "low" ? `battery ${b.batteryPct ?? "?"}%${link}` : b.health === "ok" ? `in service${link}` : "";
+}
+
 export const STATUS_COLOR: Record<string, string> = {
   ascending: "#7fc8ff",
   float: "#5fd37a",

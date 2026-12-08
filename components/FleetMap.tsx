@@ -4,7 +4,7 @@ import L from "leaflet";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
-import { fmtAltShort, unwrap, type Units } from "@/lib/ui/format";
+import { fmtAltShort, healthColor, healthText, unwrap, type Units } from "@/lib/ui/format";
 import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/lib/ui/precip";
 import { activeAt, areaColor, type Indexed } from "@/lib/ui/airspace";
 import { trackAt } from "@/lib/ui/live";
@@ -322,14 +322,16 @@ export default function FleetMap(props: Props) {
         }).addTo(g);
       }
       const endLon = unwrap(b.track).at(-1)?.[1] ?? b.lon;
+      // Green in service, yellow on a low battery, red below the floor; the selected one gets a white ring.
       L.circleMarker([b.lat, endLon], {
-        radius: sel ? 6 : 4,
-        color: sel ? "#5fd37a" : landed ? "#4a5562" : "#8fa0b1",
-        weight: 1.5,
-        fillColor: sel ? "#e8eef3" : landed ? "#6b7682" : "#2a3a4c",
+        radius: sel ? 7 : 5,
+        color: sel ? "#ffffff" : landed ? "#4a5562" : "#0c1622",
+        weight: sel ? 2.5 : 1.5,
+        fillColor: landed ? "#6b7682" : healthColor(b.health),
         fillOpacity: 1,
         bubblingMouseEvents: false,
       })
+        .bindTooltip(`${b.id} · ${landed ? "landed" : healthText(b)}`, { className: "fc-tip", direction: "top", offset: [0, -6] })
         .on("click", () => cb.current.onSelect(b.id))
         .addTo(g);
       L.marker([b.lat, endLon], {

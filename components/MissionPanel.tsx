@@ -332,8 +332,10 @@ function Mission({ d, units, now, replayT, setReplayT }: { d: BalloonDetail; uni
             </div>
             <div className="tile">
               <span className="k">Battery</span>
-              <span className="val">{Math.round(p.batteryPct)}%</span>
-              <span className="k" style={{ textTransform: "none" }}>solar {p.solarW.toFixed(1)} W</span>
+              <span className="val" style={{ color: p.batteryPct < 25 ? "#f2d43a" : undefined }}>{Math.round(p.batteryPct)}%</span>
+              <span className="k" style={{ textTransform: "none" }} title={p.sunInH == null ? "No usable sunlight expected within 36 h" : p.sunInH > 0 ? `Panels out-produce the load again in about ${p.sunInH.toFixed(1)} h` : "Panels are charging"}>
+                solar {p.solarW.toFixed(1)} W{(p.linkMin ?? 1) > 1 ? ` · talks every ${p.linkMin} min` : ""}
+              </span>
             </div>
           </>
         )}
@@ -521,7 +523,10 @@ function CommandDesk({
     return Math.max(lo, Math.min(hi, n)); // manual commands are clamped to what the hardware can do, never refused
   };
 
-  const nextPass = Math.ceil(now / 60000) * 60000;
+  // The balloon stretches its satcom interval when power is short: commands wait for its next pass.
+  const linkMin = d.lastPacket?.linkMin ?? 1;
+  const nextPass = Math.max(Math.ceil(now / 60000) * 60000, d.lastPacket?.nextPass ?? 0);
+  const passIn = Math.max(0, Math.round((nextPass - now) / 1000));
   const queued = d.commands.filter((c) => c.status === "queued");
   const recent = d.commands.filter((c) => c.status !== "queued").slice(0, 6);
   const here = d.windColumn.reduce((best, l, i, a) => (Math.abs(l.z - d.state.alt) < Math.abs(a[best].z - d.state.alt) ? i : best), 0);
@@ -531,7 +536,9 @@ function CommandDesk({
     <div>
       <div className="row">
         <span className="k">Link · simulated satcom</span>
-        <span className="k">next pass {Math.max(0, Math.round((nextPass - now) / 1000))}s</span>
+        <span className="k" style={{ color: linkMin > 1 ? "#f2d43a" : undefined }} title={linkMin > 1 ? `Power saving: the balloon talks every ${linkMin} min` : undefined}>
+          {linkMin > 1 ? `every ${linkMin} min · ` : ""}next pass {passIn >= 120 ? `${Math.round(passIn / 60)} min` : `${passIn}s`}
+        </span>
       </div>
       <div style={{ display: "flex", gap: 6, margin: "8px 0" }}>
         <button className={`btn${plannerOpen ? " primary" : ""}`} style={{ flex: 1 }} onClick={() => setPlannerOpen(!plannerOpen)}>

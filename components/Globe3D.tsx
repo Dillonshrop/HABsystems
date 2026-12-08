@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
-import { fmtAltShort, STATUS_COLOR, type Units } from "@/lib/ui/format";
+import { fmtAltShort, healthColor, type Units } from "@/lib/ui/format";
 import { trackAt } from "@/lib/ui/live";
 
 /**
@@ -218,11 +218,11 @@ export default function Globe3D(p: Props) {
       const landed = b.status === "landed";
       const sel = b.id === p.selected;
       if (landed && !sel && !p.showLanded) continue;
-      const c = STATUS_COLOR[b.status] ?? "#9fb0bf";
+      const c = landed ? "#6b7682" : healthColor(b.health);
       g.add({
         id: `b:${b.id}`,
         position: pos(b.lat, b.lon, b.alt),
-        point: { pixelSize: sel ? 13 : 9, color: color(c), outlineColor: color(sel ? YELLOW : "#0c1622"), outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+        point: { pixelSize: sel ? 13 : 9, color: color(c), outlineColor: color(sel ? "#ffffff" : "#0c1622"), outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY },
         label: label(b.id, sel ? "#0c1622" : "#c8d3dc"),
       });
       if (sel) g.getById(`b:${b.id}`).label.backgroundColor = color("#5fd37a", 0.95);

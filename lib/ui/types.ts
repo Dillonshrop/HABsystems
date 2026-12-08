@@ -8,6 +8,9 @@ export interface FleetBalloon {
   alt: number;
   vz: number;
   ballast: number;
+  batteryPct?: number;
+  health?: "ok" | "low" | "floor" | null; // marker colour: green / yellow (battery < 25 %) / red (below the floor)
+  linkMin?: number; // minutes between satcom passes
   launchedAt: number;
   packetAt: number | null;
   landedAt: number | null;

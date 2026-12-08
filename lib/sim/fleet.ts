@@ -57,7 +57,37 @@ const SUGGEST_ALTS = [9000, 10000, 11000, 12000, 13000, 14000, 15000, 16000, 170
 const SUGGEST_EVERY_MS = 15 * MIN;
 
 const SOLAR_PEAK_W = 15;
-const LOAD_W = 2.2;
+// Load: avionics + heaters, and the satcom radio, whose share scales with how often the balloon talks.
+const BASE_W = 1.5;
+const RADIO_W = 0.7; // at one pass a minute (2.2 W total, the old fixed load)
+
+// Satcom link discipline: the balloon talks every minute when power is fine, and stretches the interval
+// as the battery runs down, more so when sunrise (panels out-producing the load) is far off.
+const LINK_LEVELS = [1, 2, 5, 10, 20, 30, 60]; // minutes between passes
+
+/** Hours until the panels out-produce the load (at the current position and altitude); null if not within 36 h. */
+export function hoursToSun(s: BalloonState) {
+  for (let h = 0; h <= 36; h += 0.25) {
+    const t = s.t + h * H;
+    if (solarPower({ ...s, t }) > BASE_W + RADIO_W) return h;
+  }
+  return null;
+}
+
+/** Minutes between satcom passes for this battery level and time to sunrise. */
+export function linkInterval(batteryWh: number, capacityWh: number, sunInH: number | null) {
+  const pct = (100 * batteryWh) / capacityWh;
+  let level = pct >= 40 ? 0 : pct >= 25 ? 1 : pct >= 15 ? 2 : pct >= 8 ? 3 : pct >= 4 ? 4 : 5;
+  if (sunInH !== 0 && pct < 50) {
+    // Energy to last until the sun is back, at the base load alone, vs what's in the battery.
+    const need = (sunInH ?? 36) * BASE_W;
+    const reserve = batteryWh / Math.max(0.1, need);
+    if (reserve < 1) level += 2;
+    else if (reserve < 1.5) level += 1;
+    if (pct < 25 && (sunInH ?? 36) > 8) level += 1; // a long night ahead on a low battery
+  }
+  return LINK_LEVELS[Math.min(LINK_LEVELS.length - 1, level)];
+}
 
 // ---------------------------------------------------------------- terrain
 
@@ -178,6 +208,9 @@ function makePacket(rec: BalloonRecord, col: EnvColumn | null, models: string[],
     floor: Math.round(s.floor ?? s.ground + 1500),
     mode: modeOf(s),
     nextSounding: next,
+    linkMin: rec.power.linkMin ?? 1,
+    nextPass: rec.power.nextPass,
+    sunInH: hoursToSun(s),
   };
 }
 
@@ -185,7 +218,7 @@ function ballastPct(s: BalloonState) {
   return s.ballast + s.ballastDropped > 0 ? (100 * s.ballast) / (s.ballast + s.ballastDropped) : 0;
 }
 
-function solarPower(s: BalloonState) {
+function solarPower(s: Pick<BalloonState, "status" | "lat" | "lon" | "t" | "alt">) {
   if (s.status === "landed") return 0;
   const sin = Math.sin(solarElevation(s.lat, s.lon, s.t));
   const clear = Math.min(1, Math.max(0.3, s.alt / 10000)); // clouds below ~10 km
@@ -193,7 +226,8 @@ function solarPower(s: BalloonState) {
 }
 
 function updatePower(rec: BalloonRecord, seconds: number) {
-  const net = solarPower(rec.state) - (rec.state.status === "landed" ? 0.3 : LOAD_W);
+  const load = rec.state.status === "landed" ? 0.3 : BASE_W + RADIO_W / (rec.power.linkMin ?? 1);
+  const net = solarPower(rec.state) - load;
   rec.power.batteryWh = Math.min(rec.power.capacityWh, Math.max(0, rec.power.batteryWh + (net * seconds) / 3600));
 }
 
@@ -360,8 +394,6 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     // If the grid nodes here couldn't be fetched (rate limit), keep flying on the last column we had.
     col = field.column("truth", s.lat, s.lon, (s.t + chunkEnd) / 2, blend) ?? col;
 
-    deliverDue(rec, cmds, s.t);
-
     if (s.status !== "landed" && s.alt < s.ground + 5000) s.ground = await terrain(s.lat, s.lon, s.ground);
 
     // Live radar where the balloon is low enough for precipitation to matter.
@@ -394,20 +426,18 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     s.t = chunkEnd;
     updatePower(rec, seconds);
 
-    if (s.t % MIN === 0) {
-      track.push({
-        balloonId: rec.id,
-        t: s.t,
-        lat: s.lat,
-        lon: s.lon,
-        alt: s.alt,
-        vz: s.vz,
-        coarse: sonde || (s.t / MIN) % 10 === 0,
-      });
+    // Satcom pass: the only time the ground hears from the balloon (a position fix and a telemetry packet)
+    // and the only time queued commands go up. A flat battery means no link at all. Radiosondes transmit
+    // continuously.
+    if (s.t % MIN === 0 && (sonde || (s.t >= (rec.power.nextPass ?? 0) && rec.power.batteryWh > 0))) {
+      deliverDue(rec, cmds, s.t);
+      track.push({ balloonId: rec.id, t: s.t, lat: s.lat, lon: s.lon, alt: s.alt, vz: s.vz, coarse: sonde || (s.t / MIN) % 10 === 0 });
+      rec.power.linkMin = sonde || s.status === "landed" ? 1 : linkInterval(rec.power.batteryWh, rec.power.capacityWh, hoursToSun(s));
+      rec.power.nextPass = s.t + rec.power.linkMin * MIN;
+      rec.lastPacket = makePacket(rec, col, blend, wx);
+      if (sonde) rec.lastPacket.frames = frames;
     }
   }
-  rec.lastPacket = makePacket(rec, col, blend, wx);
-  if (sonde) rec.lastPacket.frames = frames;
   rec.updatedAt = Date.now();
   return track;
 }
@@ -881,7 +911,7 @@ export async function queueCommand(id: string, command: Command) {
     balloonId: id,
     command,
     createdAt: now,
-    deliverAt: Math.floor(now / MIN) * MIN + MIN,
+    deliverAt: Math.max(Math.floor(now / MIN) * MIN + MIN, rec.power.nextPass ?? 0),
     status: "queued",
     executedAt: null,
   });
@@ -913,7 +943,7 @@ export async function previewPlan(id: string, command: Command) {
     balloonId: id,
     command,
     createdAt: now,
-    deliverAt: Math.max(Math.floor(now / MIN) * MIN + MIN, ...queued.map((c) => c.deliverAt)),
+    deliverAt: Math.max(Math.floor(now / MIN) * MIN + MIN, rec.power.nextPass ?? 0, ...queued.map((c) => c.deliverAt)),
     status: "queued",
     executedAt: null,
   };
@@ -1033,14 +1063,28 @@ export async function fleetView() {
     modelRuns: await store.getMeta<Record<string, number>>("model_runs"),
     balloons: balloons.map((b) => {
       const tr = byId.get(b.id) ?? [];
-      if (b.state.t <= now) tr.push([+b.state.lat.toFixed(3), +b.state.lon.toFixed(3)]);
+      // What the ground last heard: the latest packet (balloons on a low battery talk less often).
+      const pk = b.lastPacket;
+      const at = pk && pk.t <= now ? pk : b.state.t <= now ? b.state : null;
+      if (at) tr.push([+at.lat.toFixed(3), +at.lon.toFixed(3)]);
+      const batteryPct = pk?.batteryPct ?? (100 * b.power.batteryWh) / b.power.capacityWh;
+      const status = pk?.status ?? b.state.status;
+      const alt = pk?.alt ?? b.state.alt;
+      const floor = pk?.floor ?? b.state.floor;
+      // Marker colour: red below the safe floor (not during the launch climb, which starts below it),
+      // yellow on a low battery (< 25 %), green otherwise.
+      const health: "ok" | "low" | "floor" | null =
+        status === "landed" || status === "terminated" ? null : status !== "ascending" && floor != null && alt < floor ? "floor" : batteryPct < 25 ? "low" : "ok";
       return {
         id: b.id,
-        status: b.state.status,
-        lat: b.state.lat,
-        lon: b.state.lon,
-        alt: b.state.alt,
-        vz: b.state.vz,
+        status,
+        lat: pk?.lat ?? b.state.lat,
+        lon: pk?.lon ?? b.state.lon,
+        alt,
+        vz: pk?.vz ?? b.state.vz,
+        batteryPct: Math.round(batteryPct),
+        health,
+        linkMin: pk?.linkMin ?? 1,
         ballast: b.lastPacket?.ballast ?? b.state.ballast,
         launchedAt: b.launchedAt,
         packetAt: b.lastPacket?.t ?? null,
