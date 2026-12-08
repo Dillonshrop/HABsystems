@@ -250,6 +250,11 @@ function Mission({ d, units, now, replayT, setReplayT }: { d: BalloonDetail; uni
         <div className="mc-chips">
           <span className="chip-s" style={{ color: STATUS_COLOR[s.status], borderColor: STATUS_COLOR[s.status] }}>{statusText}</span>
           <span className="chip-s">{mode}</span>
+          {s.plan?.source === "manual" && s.plan.terrainRisk && s.status !== "landed" && (
+            <span className="chip-s" style={{ color: "var(--red)", borderColor: "var(--red)" }} title="The operator accepted the crash risk for this plan: terrain avoidance is off">
+              TERRAIN AVOIDANCE OFF
+            </span>
+          )}
         </div>
       </div>
 

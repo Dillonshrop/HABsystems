@@ -91,6 +91,7 @@ export interface Prediction {
   horizonH: number;
   path: PathPoint[]; // full-physics GFS forecast with the current plan, autopilot and queued commands
   floor: AltPoint[]; // auto safe floor along the forecast path (hourly)
+  terrain?: AltPoint[]; // terrain floor along the path (hourly): highest ground over the next 90 min + clearance
   suggestions: Suggestion[];
   suggestionsAt: number;
   winds?: WindProfile[]; // hourly GFS wind profile at the forecast position (planner hover readout)

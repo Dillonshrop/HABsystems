@@ -76,6 +76,9 @@ export default function PathPlanner(p: Props) {
   const [origin, setOrigin] = useState<"manual" | "suggested">("manual");
   const [livePath, setLivePath] = useState<PathPoint[] | null>(null);
   const [liveBusy, setLiveBusy] = useState(false);
+  // Terrain along the previewed draft: the terrain floor, and where the line runs under it.
+  const [liveTerrain, setLiveTerrain] = useState<{ floor: AltPoint[]; conflicts: AltPoint[]; peak: number } | null>(null);
+  const [terrainAsk, setTerrainAsk] = useState(false);
 
   useEffect(() => setHorizon(String(horizonH)), [horizonH]);
   useEffect(() => {
@@ -108,6 +111,7 @@ export default function PathPlanner(p: Props) {
   const activePlan = d.state.plan?.points ?? [];
   const autoFloor = pred?.floor ?? [];
   const floor = d.floorOverride?.length ? d.floorOverride : autoFloor;
+  const manualActive = d.state.plan?.source === "manual";
   const suggestions = (pred?.suggestions ?? []).filter((s) => (s.kind ?? "dips") === p.suggestKind);
   const hasFixed = (pred?.suggestions ?? []).some((s) => s.kind === "fixed");
 
@@ -216,15 +220,24 @@ export default function PathPlanner(p: Props) {
     }
   }
 
-  const acceptPlan = async () => {
+  const terrainConflicts = origin === "manual" ? (liveTerrain?.conflicts ?? []) : [];
+  const uplinkPlan = async (terrainRisk: boolean) => {
+    setTerrainAsk(false);
+    const what = origin === "suggested" ? "Autonomous (suggested) plan" : terrainRisk ? "Manual plan (terrain avoidance OFF)" : "Manual plan";
+    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk }, `${what} queued for the next pass`)) setMode("view");
+  };
+  // A manual line through mountainous terrain needs the operator's decision before it goes up.
+  const acceptPlan = () => {
     if (draft.length < 1) return;
-    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin }, `${origin === "suggested" ? "Autonomous (suggested)" : "Manual"} plan queued for the next pass`)) setMode("view");
+    if (terrainConflicts.length) setTerrainAsk(true);
+    else uplinkPlan(false);
   };
 
   // Live what-if: re-fly the forecast with the draft as you edit (debounced; the latest edit wins).
   useEffect(() => {
     if (mode !== "plan" || !draft.length || !p.canCommand || p.preview) {
       setLivePath(null);
+      setLiveTerrain(null);
       return;
     }
     const ctl = new AbortController();
@@ -237,7 +250,11 @@ export default function PathPlanner(p: Props) {
           body: JSON.stringify({ type: "plan", points: draft, aggressive, source: origin }),
           signal: ctl.signal,
         });
-        if (r.ok) setLivePath((await r.json()).path);
+        if (r.ok) {
+          const j = await r.json();
+          setLivePath(j.path);
+          setLiveTerrain(j.terrain ?? null);
+        }
       } catch {
         /* aborted by a newer edit, or offline */
       } finally {
@@ -308,6 +325,7 @@ export default function PathPlanner(p: Props) {
     return hitsAlong(path.filter((q) => q[0] >= now - 10 * 60_000), p.airspace);
   }, [p.showAirspace, p.airspace, mode, livePath, pred, now]);
   const conflicts = hits.filter((h) => h.conflict);
+  const terrainLine: AltPoint[] = mode === "plan" ? (origin === "manual" ? (liveTerrain?.floor ?? []) : []) : manualActive ? (pred?.terrain ?? []) : [];
 
   const yTicks = Array.from({ length: Z_MAX / 5000 + 1 }, (_, i) => i * 5000);
   const sel = suggestions.find((s) => s.id === p.selectedSuggestion);
@@ -319,6 +337,7 @@ export default function PathPlanner(p: Props) {
         <span className="callsign" style={{ fontSize: 15 }}>{p.preview ? "PRE-LAUNCH PREDICTION" : `PATH PLANNER · ${d.id}`}</span>
         <span className="k" style={{ textTransform: "none" }}>
           mode <b style={{ color: "var(--hi)" }}>{d.lastPacket?.mode ?? "—"}</b>
+          {manualActive && (d.state.plan?.terrainRisk ? <b style={{ color: "var(--red)", marginLeft: 6 }}>· terrain avoidance OFF</b> : <span style={{ marginLeft: 6 }}>· terrain avoidance on</span>)}
         </span>
         {!p.preview && p.canCommand && <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
           Sim for
@@ -371,14 +390,14 @@ export default function PathPlanner(p: Props) {
         )}
         {mode === "plan" && (
           <>
-            <span className="k" style={{ textTransform: "none", color: origin === "suggested" ? "#7dff9a" : "#ffb86b" }} title={origin === "suggested" ? "Flown autonomously: lifted clear of the safe floor (weather, terrain), survival ballast on" : "Full authority: no floor, no weather avoidance"}>
+            <span className="k" style={{ textTransform: "none", color: origin === "suggested" ? "#7dff9a" : "#ffb86b" }} title={origin === "suggested" ? "Flown autonomously: lifted clear of the safe floor (weather, terrain), survival ballast on" : "Full authority over weather; terrain is still avoided unless you accept the crash risk when uplinking"}>
               {origin === "suggested" ? "AUTONOMOUS · weather avoidance" : "MANUAL · full authority"}
             </span>
             <span className="k" style={{ textTransform: "none", color: "#ff7ad9", minWidth: 92 }}>{liveBusy ? "previewing…" : livePath ? "preview ready" : ""}</span>
             <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
               <input type="checkbox" checked={aggressive} onChange={(e) => setAggressive(e.target.checked)} /> manoeuvre (aggressive)
             </label>
-            <button className="btn primary" disabled={busy} onClick={acceptPlan}>ACCEPT &amp; UPLINK</button>
+            <button className="btn primary" disabled={busy || liveBusy} title={liveBusy ? "Checking the draft against terrain…" : undefined} onClick={acceptPlan}>ACCEPT &amp; UPLINK</button>
             <button className="btn ghost" onClick={() => setMode("view")}>cancel</button>
           </>
         )}
@@ -390,6 +409,34 @@ export default function PathPlanner(p: Props) {
         )}
         <button className="btn ghost" onClick={p.onClose} aria-label="Close planner">x</button>
       </div>
+
+      {mode === "plan" && terrainConflicts.length > 0 && (
+        <div className="alert red" style={{ margin: "0 0 6px" }}>
+          ⚠ {liveTerrain!.peak > 1000 ? "Mountainous terrain" : "Too low over terrain"}: this line goes under the terrain floor (ground up to {fmtAlt(liveTerrain!.peak, units)} + {fmtAlt(1500, units)} clearance) from{" "}
+          {new Date(terrainConflicts[0][0]).toISOString().slice(5, 16).replace("T", " ")}Z. With terrain avoidance on, the balloon follows your line but climbs over the terrain (pink preview).
+        </div>
+      )}
+      {terrainAsk && (
+        <div className="skewt-modal" onClick={() => setTerrainAsk(false)}>
+          <div onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
+            <div className="callsign" style={{ fontSize: 16, color: "var(--red)" }}>{(liveTerrain?.peak ?? 0) > 1000 ? "MOUNTAINOUS TERRAIN ON THIS PLAN" : "THIS PLAN GOES BELOW THE TERRAIN FLOOR"}</div>
+            <p style={{ lineHeight: 1.5 }}>
+              Your line runs under the terrain floor (highest ground ahead {fmtAlt(liveTerrain?.peak ?? 0, units)}, plus {fmtAlt(1500, units)} clearance) from {terrainConflicts.length ? new Date(terrainConflicts[0][0]).toISOString().slice(5, 16).replace("T", " ") + "Z" : ""}
+              {terrainConflicts.length > 1 ? ` (and again for ~${Math.max(1, Math.round((terrainConflicts.length * 10) / 60))} h of the path)` : ""}.
+            </p>
+            <p style={{ lineHeight: 1.5, color: "var(--dim)" }}>
+              <b style={{ color: "var(--hi)" }}>Keep terrain avoidance</b>: the balloon follows your plan but drops ballast to climb over terrain where it must, then rejoins the line.
+              <br />
+              <b style={{ color: "var(--red)" }}>Accept crash risk</b>: terrain avoidance is switched off and the line is flown exactly as drawn. The balloon may hit terrain.
+            </p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+              <button className="btn ghost" onClick={() => setTerrainAsk(false)}>back</button>
+              <button className="btn danger" style={{ borderColor: "var(--red)", color: "var(--red)" }} disabled={busy} onClick={() => uplinkPlan(true)}>ACCEPT CRASH RISK · AVOIDANCE OFF</button>
+              <button className="btn primary" disabled={busy} onClick={() => uplinkPlan(false)}>KEEP TERRAIN AVOIDANCE</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div style={{ display: "flex", alignItems: "stretch" }}>
       <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
@@ -435,6 +482,11 @@ export default function PathPlanner(p: Props) {
           )}
           {floor.length > 0 && mode !== "floor" && (
             <polygon points={`${poly(floor.filter(([t]) => t >= now))} ${x(Math.min(t1, floor[floor.length - 1][0]))},${y(0)} ${x(Math.max(now, floor[0][0]))},${y(0)}`} fill="rgba(224,93,93,0.07)" />
+          )}
+
+          {/* terrain floor for a manual line (draft preview, or the active manual plan's forecast) */}
+          {terrainLine.length > 1 && (
+            <polyline points={poly(terrainLine.filter(([t]) => t >= now - H))} fill="none" stroke="#c8915a" strokeWidth={1.4} strokeDasharray="2 3" pointerEvents="none" />
           )}
 
           {/* airspace the path passes over: its altitude limits during the overflight */}
@@ -573,6 +625,7 @@ export default function PathPlanner(p: Props) {
         <span><i style={{ background: "#e05d5d" }} /> safe floor {d.floorOverride?.length ? "(operator)" : "(auto)"}</span>
         <span><i style={{ background: "#03070f", height: 8, border: "1px solid #22344a" }} /> local night</span>
         {mode === "plan" && <span><i style={{ background: "#ff7ad9" }} /> preview with this draft</span>}
+        {terrainLine.length > 1 && <span><i style={{ background: "#c8915a" }} /> terrain floor (ground ahead + {fmtAlt(1500, units)})</span>}
         {p.showAirspace && <span><i style={{ background: "#b07cff" }} /> restricted · <i style={{ background: "#ff3b3b" }} /> VIP TFR · <i style={{ background: "#ff9f43" }} /> other TFR</span>}
         {conflicts.length > 0 && (
           <span style={{ color: "#ff6b6b" }}>

@@ -35,7 +35,8 @@ import {
 } from "../store";
 import { WindField, sharedField } from "../wind/field";
 import { ALL_MODELS, GLOBAL_MODELS, PRED_RUN_MODEL, PREDICTION_MODEL } from "../wind/models";
-import { fetchElevation, fetchElevations, fetchModelRuns, fetchNodes } from "../wind/openmeteo";
+import { fetchModelRuns, fetchNodes } from "../wind/openmeteo";
+import { groundAt, groundMaxNear } from "../terrain/tiles";
 import { safeFloor, wxAt, type Wx } from "../wx/hazards";
 import { dbzToRate, radarDbz } from "../wx/radar";
 
@@ -60,22 +61,67 @@ const LOAD_W = 2.2;
 
 // ---------------------------------------------------------------- terrain
 
-const elevCache = new Map<string, number>();
-const ek = (lat: number, lon: number) => `${lat.toFixed(2)},${lon.toFixed(2)}`;
-async function terrain(lat: number, lon: number) {
-  const k = ek(lat, lon);
-  if (!elevCache.has(k)) elevCache.set(k, await fetchElevation(lat, lon));
-  return elevCache.get(k)!;
+// Ground height from the AWS terrain tiles (lib/terrain/tiles). `fallback` is used where a tile couldn't
+// be fetched (e.g. keep the last known ground).
+async function terrain(lat: number, lon: number, fallback = 0) {
+  const z = (await groundAt([{ lat, lon }]))[0];
+  return Number.isNaN(z) ? fallback : z;
 }
 async function terrainMany(pts: { lat: number; lon: number }[]) {
-  const coarse = pts.map((p) => ({ lat: Math.round(p.lat * 10) / 10, lon: Math.round(p.lon * 10) / 10 }));
-  const missing = coarse.filter((p) => !elevCache.has(ek(p.lat, p.lon)));
-  if (missing.length) {
-    const z = await fetchElevations(missing);
-    missing.forEach((p, i) => elevCache.set(ek(p.lat, p.lon), z[i]));
+  return (await groundAt(pts)).map((z) => (Number.isNaN(z) ? 0 : z));
+}
+/** Highest ground within ±0.1° of each point; NaN → the last known terrain floor is kept by callers. */
+async function terrainMaxNear(pts: { lat: number; lon: number }[]) {
+  return groundMaxNear(pts, 0.1);
+}
+
+// Terrain avoidance: the floor is the highest ground under the track for the next 90 minutes (projected on
+// the current wind) plus clearance, so the balloon starts climbing before the mountains, not over them.
+// Each sample takes the highest ground within ±0.1° (~11 km), so a peak beside the track isn't missed.
+export const TERRAIN_CLEAR = 1500;
+const LOOK_AHEAD_MIN = [0, 10, 20, 30, 45, 60, 75, 90];
+const TERRAIN_LOW = 12000; // above this no terrain on Earth (+ clearance) matters; skip the live lookups
+const wrap = (lat: number, lon: number) => ({ lat: Math.max(-85, Math.min(85, lat)), lon: ((((lon + 180) % 360) + 360) % 360) - 180 });
+
+/** Highest ground under the next 90 min of drift on wind (u, v); NaN if the terrain couldn't be read. */
+async function terrainAhead(lat: number, lon: number, u: number, v: number) {
+  const z = await terrainMaxNear(LOOK_AHEAD_MIN.map((m) => wrap(...advect(lat, lon, u, v, m * 60))));
+  return z.some(Number.isNaN) ? NaN : Math.max(0, ...z);
+}
+
+/** Terrain floor for the balloon now: the forecast's look-ahead series, and live look-ahead when low. */
+async function updateTerrainFloor(rec: BalloonRecord, s: BalloonState, col: EnvColumn | null) {
+  if (rec.params.latex || s.status === "landed") return;
+  let f = Math.max(s.ground + TERRAIN_CLEAR, seriesAt(rec.prediction?.terrain, s.t, 0));
+  if (s.alt < TERRAIN_LOW) {
+    const e = envAt(col, s.alt);
+    const ahead = await terrainAhead(s.lat, s.lon, e.u, e.v);
+    // Terrain unreadable just now: keep the floor from the last good look-ahead rather than dropping it.
+    f = Math.max(f, Number.isNaN(ahead) ? (s.terrainFloor ?? 0) : ahead + TERRAIN_CLEAR);
   }
-  if (elevCache.size > 20000) elevCache.clear();
-  return coarse.map((p) => elevCache.get(ek(p.lat, p.lon)) ?? 0);
+  s.terrainFloor = Math.round(f / 100) * 100;
+}
+
+/**
+ * Terrain floor along a path: ground sampled every ~10 min (with ±0.1° around each point), then for
+ * each hour the highest ground over [t − 15 min, t + 90 min], plus clearance.
+ */
+async function terrainAlong(path: PathPoint[]): Promise<{ hourly: AltPoint[]; ground: number[]; at: (t: number) => number }> {
+  if (!path.length) return { hourly: [], ground: [], at: () => 0 };
+  const samples: PathPoint[] = [];
+  for (const p of path) if (!samples.length || p[0] - samples[samples.length - 1][0] >= 10 * MIN) samples.push(p);
+  if (samples[samples.length - 1] !== path[path.length - 1]) samples.push(path[path.length - 1]);
+  const ground = (await terrainMaxNear(samples.map((p) => wrap(p[1], p[2])))).map((z) => (Number.isNaN(z) ? 0 : z));
+  const at = (t: number) => {
+    let m = 0;
+    samples.forEach((p, i) => {
+      if (p[0] >= t - 15 * MIN && p[0] <= t + 90 * MIN) m = Math.max(m, ground[i]);
+    });
+    return m;
+  };
+  const hourly: AltPoint[] = [];
+  for (let t = path[0][0]; t <= path[path.length - 1][0]; t += H) hourly.push([t, Math.round((at(t) + TERRAIN_CLEAR) / 100) * 100]);
+  return { hourly, ground, at };
 }
 
 // ---------------------------------------------------------------- packets, power, soundings
@@ -316,7 +362,7 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
 
     deliverDue(rec, cmds, s.t);
 
-    if (s.status !== "landed" && s.alt < s.ground + 5000) s.ground = await terrain(s.lat, s.lon);
+    if (s.status !== "landed" && s.alt < s.ground + 5000) s.ground = await terrain(s.lat, s.lon, s.ground);
 
     // Live radar where the balloon is low enough for precipitation to matter.
     let radar: { dbz: number | null; rate: number } | undefined;
@@ -325,9 +371,10 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
       radar = { dbz: r.dbz, rate: dbzToRate(r.dbz) };
     }
     wx = wxAt(col, s.alt, radar);
+    await updateTerrainFloor(rec, s, col);
     s.floor = rec.floorOverride?.length
       ? floorFor(rec, s.t)
-      : Math.max(floorFor(rec, s.t), bandFloor(safeFloor(col, s.ground, radar?.rate ?? 0), s.auto?.band));
+      : Math.max(floorFor(rec, s.t), bandFloor(safeFloor(col, s.ground, radar?.rate ?? 0), s.auto?.band), s.terrainFloor ?? 0);
     runAutonomy(rec, s, col, horizonEnd);
 
     const seconds = (chunkEnd - s.t) / 1000;
@@ -411,14 +458,16 @@ function inTransit(s: BalloonState) {
 const pp = (t: number, lat: number, lon: number, z: number): PathPoint => [t, +lat.toFixed(4), +lon.toFixed(4), Math.round(z)];
 
 /** Safe floor along a path, hourly, from the GFS column and terrain; smoothed with a ±1 h max. */
-async function floorAlong(path: PathPoint[], field: WindField, model: string): Promise<{ floor: AltPoint[]; winds: WindProfile[] }> {
-  if (!path.length) return { floor: [], winds: [] };
+async function floorAlong(path: PathPoint[], field: WindField, model: string): Promise<{ floor: AltPoint[]; winds: WindProfile[]; terrain: AltPoint[] }> {
+  if (!path.length) return { floor: [], winds: [], terrain: [] };
   const pts: PathPoint[] = [];
   for (let t = path[0][0]; t <= path[path.length - 1][0]; t += H) {
     const i = path.findIndex((p) => p[0] >= t);
     pts.push(path[Math.max(0, i)]);
   }
-  const ground = await terrainMany(pts.map((p) => ({ lat: p[1], lon: p[2] })));
+  // Ground for the floor is the highest terrain ahead (look-ahead window), not just the point below.
+  const ter = await terrainAlong(path);
+  const ground = pts.map((p) => ter.at(p[0]));
   const cols = pts.map((p) => field.column("pred", p[1], p[2], p[0], model));
   const raw = pts.map((_, i) => safeFloor(cols[i], ground[i]));
   const floor = pts.map((p, i) => [p[0], Math.max(raw[i], raw[i - 1] ?? 0, raw[i + 1] ?? 0)] as AltPoint);
@@ -436,7 +485,7 @@ async function floorAlong(path: PathPoint[], field: WindField, model: string): P
     }
     winds.push({ t: p[0], lat: r1(p[1]), lon: r1(p[2]), u, v });
   });
-  return { floor, winds };
+  return { floor, winds, terrain: ter.hourly };
 }
 
 /**
@@ -548,8 +597,9 @@ async function predict(
       col = field.column("pred", s.lat, s.lon, s.t + refresh / 2, model) ?? col;
       if (!col) throw new Error("no forecast winds available yet (keeping the previous prediction)");
       colAt = s.t;
-      s.floor = floorFor(rec, s.t);
       if (s.alt < s.ground + 5000 && s.status !== "ascending") s.ground = (await terrainMany([{ lat: s.lat, lon: s.lon }]))[0];
+      await updateTerrainFloor(rec, s, col);
+      s.floor = rec.floorOverride?.length ? floorFor(rec, s.t) : Math.max(floorFor(rec, s.t), s.terrainFloor ?? 0);
       w = stepWx(wxAt(col, s.alt));
       if (!s.plan || s.plan.source === "auto") runAutonomy(rec, s, col, end + 12 * H);
     }
@@ -561,7 +611,7 @@ async function predict(
     }
   }
 
-  const { floor, winds } = pathOnly ? { floor: [], winds: [] } : await floorAlong(path, field, model);
+  const { floor, winds, terrain } = pathOnly ? { floor: [], winds: [], terrain: rec.prediction?.terrain } : await floorAlong(path, field, model);
   const prev = rec.prediction;
   const stale = !prev?.suggestions || Date.now() - (prev.suggestionsAt ?? 0) > SUGGEST_EVERY_MS || prev.horizonH !== horizonH;
   let suggestions = prev?.suggestions ?? [];
@@ -576,7 +626,7 @@ async function predict(
       console.warn(`suggestions for ${rec.id}: ${(e as Error).message}`);
     }
   }
-  return { computedAt: Date.now(), model, modelRun: gfsRun, horizonH, path, floor, suggestions, suggestionsAt, winds };
+  return { computedAt: Date.now(), model, modelRun: gfsRun, horizonH, path, floor, terrain, suggestions, suggestionsAt, winds };
 }
 
 /** Recompute GFS predictions in place; stops early (leaving older predictions) if the deadline passes. */
@@ -802,6 +852,7 @@ export function parseCommand(body: unknown): Command {
         band: clampNum(b.band, 100, 5000, 800),
         aggressive: b.aggressive === true,
         source: b.source === "suggested" ? "suggested" : "manual",
+        terrainRisk: b.terrainRisk === true,
       };
     }
     case "auto":
@@ -867,8 +918,25 @@ export async function previewPlan(id: string, command: Command) {
     executedAt: null,
   };
   const p = await predict(rec, sharedField(), [...queued, draft], runs[PRED_RUN_MODEL] ?? null, "never", true);
-  return { path: p.path, computedAt: p.computedAt };
+  return { path: p.path, computedAt: p.computedAt, terrain: await terrainCheck(p.path, command) };
 }
+/**
+ * Where an operator's line runs under the terrain floor along the previewed path: the planner warns about
+ * mountainous terrain and asks the operator to accept the crash risk (avoidance off) or keep avoidance.
+ */
+async function terrainCheck(path: PathPoint[], command: Command) {
+  const ter = await terrainAlong(path);
+  if (command.type !== "plan" || command.source === "suggested") return { floor: ter.hourly, conflicts: [] as AltPoint[], peak: Math.max(0, ...ter.ground) };
+  const plan = { points: [...command.points].sort((a, b) => a[0] - b[0]), band: 800, aggressive: false, source: "manual" as const };
+  const conflicts: AltPoint[] = []; // [t, terrain floor] where the line is below it
+  for (const q of path) {
+    if (q[0] < plan.points[0][0]) continue;
+    const f = ter.at(q[0]) + TERRAIN_CLEAR;
+    if (planAlt(plan, q[0]) < f && (!conflicts.length || q[0] - conflicts[conflicts.length - 1][0] >= 10 * MIN)) conflicts.push([q[0], Math.round(f)]);
+  }
+  return { floor: ter.hourly, conflicts: conflicts.slice(0, 60), peak: Math.max(0, ...ter.ground) };
+}
+
 const previewBase = new Map<string, { at: number; rec: BalloonRecord; queued: CommandRecord[]; runs: Record<string, number> }>();
 
 export async function cancelCommand(id: string, commandId: number) {

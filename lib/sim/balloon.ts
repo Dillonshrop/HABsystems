@@ -96,6 +96,10 @@ export interface FlightPlan {
    * avoidance; manual: a plan line the operator drew, flown with full authority. */
   source: "auto" | "manual" | "suggested";
   dips?: import("./autonomy").Dip[]; // auto plans: the sounding dips it contains
+  /** Manual plans: the operator accepted that the line runs into terrain (crash risk), so terrain
+   * avoidance is off and the line is flown as drawn. Otherwise the plan is followed but the balloon
+   * climbs over terrain where the line would take it under the terrain floor. */
+  terrainRisk?: boolean;
 }
 
 export interface AutoConfig {
@@ -128,6 +132,7 @@ export interface BalloonState {
   plan?: FlightPlan | null;
   auto?: AutoConfig;
   floor?: number; // m, current safe altitude floor
+  terrainFloor?: number; // m, highest terrain under the next ~90 min of track + clearance
   lastBallastAt?: number; // ms
   lastVentAt?: number; // ms
   apVz?: number; // vertical speed at the autopilot's previous decision (to see an action still taking effect)
@@ -403,12 +408,14 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
     s.lastVentAt = now;
   };
 
-  // Survival first: below the floor (or overloaded by ice/rain) and falling. A manual plan has full
-  // authority: the operator may fly below the floor or bring the balloon down on purpose.
+  // Survival first: below the floor (or overloaded by ice/rain) and falling. A manual plan has authority
+  // over the weather floor (the operator may fly through weather or bring the balloon down on purpose),
+  // but terrain is still avoided unless the operator accepted the crash risk for that plan.
   const manual = s.plan?.source === "manual";
-  const floor = manual ? -Infinity : (s.floor ?? s.ground + 1500);
+  const terrain = manual && s.plan?.terrainRisk ? -Infinity : (s.terrainFloor ?? -Infinity);
+  const floor = manual ? terrain : Math.max(s.floor ?? s.ground + 1500, terrain);
   const loading = (s.ice ?? 0) + (s.water ?? 0);
-  if (!manual && ((s.alt < floor - 200 && s.vz < -0.3) || (loading > 0.05 && s.vz < -2.5 && s.alt < floor + 3000))) {
+  if ((s.alt < floor - 200 && s.vz < -0.3) || (!manual && loading > 0.05 && s.vz < -2.5 && s.alt < floor + 3000)) {
     if (s.ballastQueue < 0.02 && s.ventRemaining <= 0) ballast(0.04);
     return;
   }
@@ -427,9 +434,9 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
 
   const g = GAS[p.gas];
   const full = (s.gasMass * g.R * s.gasT) / Pamb >= p.vMax * 0.995;
-  // A suggested plan is flown autonomously: it is lifted clear of the safe floor (forecast weather and
-  // terrain) wherever the schedule would take it lower.
-  const clear = (z: number) => (plan.source === "suggested" ? Math.max(z, floor + 300) : z);
+  // Autonomous and suggested plans are lifted clear of the safe floor (forecast weather and the terrain
+  // ahead) wherever the schedule would take them lower.
+  const clear = (z: number) => (plan.source !== "manual" ? Math.max(z, floor + 300) : z);
   const target = clear(smoothPlanAlt(plan, now));
   const ahead = clear(smoothPlanAlt(plan, now + 300_000));
   const slope = (ahead - target) / 300;
@@ -437,6 +444,16 @@ function autopilot(s: BalloonState, p: BalloonParams, Pamb: number, sinElev: num
   const aggr = plan.aggressive;
 
   if (manual) {
+    // Terrain evasion: where the operator's line runs under the terrain floor (highest ground over the
+    // next ~90 min + clearance), climb over it and hold clear, then rejoin the line once it is above the
+    // terrain again. Ballast only (never vent toward terrain), and the vent/ballast lockout doesn't apply.
+    if (Number.isFinite(terrain) && planAlt(plan, now) < terrain + 300) {
+      const above = s.alt - (terrain + 300);
+      const desired = above < 0 ? Math.min(3, Math.max(0.6, -above / 1000)) : 0;
+      const dv = desired - s.vz;
+      if (dv > 0.25 && since(s.lastBallastAt) >= (aggr ? 45 : 90)) ballast(Math.max(0.005, Math.min(0.1, 0.03 * dv)));
+      return;
+    }
     // Operator plan: track the schedule with both valve and ballast, whatever the leg. The error is
     // projected a few minutes ahead on the averaged rate (the balloon responds slowly as its gas temperature
     // settles), so a fast climb is braked before it overshoots the level-off and a fall is caught early.
@@ -584,7 +601,7 @@ export type Command =
   | { type: "ballast"; grams: number }
   | { type: "hold"; altitude: number; band?: number; aggressive?: boolean }
   | { type: "release_hold" }
-  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested" }
+  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean }
   | { type: "auto"; soundings?: 0 | 1 | 2 | null; cruise?: number | null }
   | { type: "soundings"; perDay: 0 | 1 | 2 | null } // autonomous soundings per day; doesn't change the mode
   | { type: "terminate" };
@@ -617,6 +634,7 @@ export function applyCommand(s: BalloonState, c: Command) {
         band: c.band ?? 800,
         aggressive: !!c.aggressive,
         source: c.source === "suggested" ? "suggested" : "manual",
+        terrainRisk: c.source !== "suggested" && c.terrainRisk === true,
       };
       if (s.auto) s.auto.enabled = false;
       s.holdClock = 30;
