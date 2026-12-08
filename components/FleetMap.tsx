@@ -1,7 +1,7 @@
 "use client";
 
 import L from "leaflet";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
 import { fmtAltShort, unwrap, type Units } from "@/lib/ui/format";
@@ -454,6 +454,12 @@ export default function FleetMap(props: Props) {
     return endLon - path[0][2];
   };
 
+  const trackEndLon = useMemo(() => {
+    if (!detail) return 0;
+    const tr = unwrap(detail.track.map((p) => [p[1], p[2]] as [number, number]));
+    return tr.at(-1)?.[1] ?? detail.state.lon;
+  }, [detail]);
+
   // Time scrubber: the balloon's forecast position (and each visible suggestion's) at scrubT.
   useEffect(() => {
     const g = scrubLayer.current;
@@ -462,6 +468,8 @@ export default function FleetMap(props: Props) {
     const { scrubT } = props;
     if (!detail || detail.id !== selected || scrubT == null) return;
     const fp = detail.prediction?.path ?? [];
+    const endLon = trackEndLon; // unwrapped once per track update, not per marker per scrub step
+    const displayShift = (path: PathPoint[]) => (path.length ? endLon - path[0][2] : 0);
     const unwrapPath = (path: PathPoint[]) => {
       const ll = unwrap(path.map((p) => [p[1], p[2]] as [number, number]));
       return path.map((p, i) => [p[0], ll[i][0], ll[i][1], p[3]] as PathPoint);
@@ -486,7 +494,21 @@ export default function FleetMap(props: Props) {
         interactive: false,
       }).addTo(g);
     }
-  }, [detail, selected, props.scrubT, showSpaghetti, selectedSuggestion, props.suggestKind, units]);
+    // Where the draft being edited would put the balloon at the same time.
+    const dp = props.previewPath;
+    if (dp && dp.length > 1) {
+      const upd = unwrapPath(dp);
+      const r = pathAt(upd, scrubT);
+      if (r) {
+        const ll: [number, number] = [r[1], r[2] + displayShift(upd)];
+        L.circleMarker(ll, { radius: 7, color: "#ff7ad9", weight: 2, fillColor: "#ff7ad9", fillOpacity: 0.35, interactive: false }).addTo(g);
+        L.marker(ll, {
+          icon: L.divIcon({ className: "", html: `<span class="lbl" style="color:#ff7ad9">draft · ${fmtAltShort(r[3], units)}</span>`, iconAnchor: [-10, -10] }),
+          interactive: false,
+        }).addTo(g);
+      }
+    }
+  }, [detail, trackEndLon, selected, props.scrubT, props.previewPath, showSpaghetti, selectedSuggestion, props.suggestKind, units]);
 
   // Model precipitation / cloud at scrubT, global: ECMWF 0.25° everywhere, HRRR 3 km over the US where its
   // runs reach that hour. Frames are full-resolution Mercator images drawn into map tiles.

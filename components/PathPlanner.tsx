@@ -126,6 +126,11 @@ export default function PathPlanner(p: Props) {
     return () => clearInterval(id);
   }, [playing, scrubT, now, t1, setScrubT]);
 
+  // The slider's range sits on a whole-minute grid that only moves once a minute: a range anchored to the
+  // ticking clock re-snapped the thumb (and the scrubbed time) every second.
+  const sMin = Math.floor(now / 60_000) * 60_000;
+  const sMax = Math.ceil(t1 / 60_000) * 60_000;
+
   const synoptic: number[] = [];
   for (let t = Math.ceil(t0 / (12 * H)) * 12 * H; t <= t1; t += 12 * H) synoptic.push(t);
   const days: number[] = [];
@@ -168,7 +173,7 @@ export default function PathPlanner(p: Props) {
     if (!active) {
       // View mode: click to scrub to that time.
       const t = tOf(svgPoint(e).px);
-      if (t >= now && t <= t1) p.setScrubT(Math.round(t / (15 * 60_000)) * 15 * 60_000);
+      if (t >= now && t <= t1) p.setScrubT(Math.max(now, Math.round(t / 60_000) * 60_000));
       return;
     }
     if (drag !== null) return;
@@ -542,13 +547,13 @@ export default function PathPlanner(p: Props) {
         }}>{playing ? "❚❚" : "▶"}</button>
         <input
           type="range"
-          min={now}
-          max={t1}
-          step={15 * 60_000}
-          value={Math.max(now, Math.min(t1, scrubT ?? now))}
+          min={sMin}
+          max={sMax}
+          step={60_000}
+          value={Math.max(sMin, Math.min(sMax, scrubT ?? now))}
           onChange={(e) => {
             setPlaying(false);
-            setScrubT(Number(e.target.value));
+            setScrubT(Math.max(now, Number(e.target.value)));
           }}
         />
         <span className="k" style={{ textTransform: "none", minWidth: 150 }}>
