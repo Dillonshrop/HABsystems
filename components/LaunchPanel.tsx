@@ -21,6 +21,11 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
   const [freeLift, setFreeLift] = useState("25");
   const [ballast, setBallast] = useState("4.0");
   const [soundings, setSoundings] = useState<"auto" | "0" | "1" | "2">("auto");
+  const [profile, setProfile] = useState<"standard" | "strat">("standard");
+  const pickProfile = (v: "standard" | "strat") => {
+    setProfile(v);
+    setBallast(v === "strat" ? "5.0" : "4.0");
+  };
   const [saveName, setSaveName] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
   const [payload, setPayload] = useState("1.3");
@@ -79,6 +84,7 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
           gas,
           holdAltitude: holdM,
           soundings: soundings === "auto" ? null : Number(soundings),
+          profile,
         }),
       });
       const j = await r.json();
@@ -130,7 +136,18 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
       {saved && <div className="ok" style={{ marginBottom: 6 }}>{saved}</div>}
 
       <div className="sep" />
-      <div className="k" style={{ marginBottom: 6 }}>Vehicle · 50 m³ envelope with 5% pressure margin (2.2 kg)</div>
+      <div className="field" style={{ marginBottom: 8 }}>
+        <span className="k">Flight profile</span>
+        <select className="in" value={profile} onChange={(e) => pickProfile(e.target.value as typeof profile)}>
+          <option value="standard">Standard · 50 m³ envelope, floats ~16 km, soundings down toward the safe floor</option>
+          <option value="strat">Stratospheric · 130 m³ envelope, autonomous flight kept within 9–24 km</option>
+        </select>
+      </div>
+      <div className="k" style={{ marginBottom: 6, textTransform: "none" }}>
+        {profile === "strat"
+          ? "Vehicle · 130 m³ envelope (4.0 kg), floats ~20–22 km. Sounding dips stay above 11.5 km; cruise stays below 22.5 km."
+          : "Vehicle · 50 m³ envelope with 5% pressure margin (2.2 kg)"}
+      </div>
       <div className="grid2" style={{ marginBottom: 8 }}>
         <div className="field">
           <span className="k">Free lift %</span>

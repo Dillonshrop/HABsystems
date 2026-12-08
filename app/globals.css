@@ -95,3 +95,18 @@ table.wind tr.here td { background: #16202b; color: var(--green); }
 table.wind th:first-child, table.wind td:first-child { text-align: left; }
 .fc-tip { background: #16222f; border: 1px solid #34485e; color: var(--hi); font-family: var(--mono); font-size: 10px; box-shadow: none; }
 .fc-tip::before { display: none; }
+
+/* Map layer quick toggles (top-right, under the clock) */
+.layerbar { position: absolute; top: 44px; right: 52px; z-index: 900; display: flex; align-items: center; background: var(--panel); border: 1px solid var(--line2); }
+.layerbar button { background: none; border: none; color: var(--dim); font: inherit; font-size: 10px; letter-spacing: 0.08em; padding: 5px 8px; cursor: pointer; }
+.layerbar button:hover { color: var(--hi); }
+.layerbar button.on { color: var(--green); background: rgba(95, 211, 122, 0.1); }
+.layerbar .sep-v { width: 1px; align-self: stretch; background: var(--line2); }
+/* Segmented toggle */
+.seg { display: inline-flex; border: 1px solid var(--line2); }
+.seg button { background: none; border: none; color: var(--dim); font: inherit; font-size: 10px; letter-spacing: 0.06em; padding: 4px 8px; cursor: pointer; }
+.seg button.on { color: var(--bg, #0b1520); background: var(--green); }
+.seg button:disabled { opacity: 0.4; cursor: default; }
+/* Planner time scrubber */
+.scrub { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line2); }
+.scrub input[type="range"] { flex: 1; accent-color: #e9a23b; }

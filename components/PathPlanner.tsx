@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail } from "@/lib/ui/types";
-import type { AltPoint } from "@/lib/store/types";
-import { altUnit, fmtAlt, toUserAlt, type Units } from "@/lib/ui/format";
+import { WIND_DZ, WIND_TOP, type AltPoint, type WindProfile } from "@/lib/store/types";
+import { altUnit, fmtAlt, fmtSpeed, toUserAlt, windDir, type Units } from "@/lib/ui/format";
 
 /**
  * Altitude-vs-time flight planner (wide sheet over the map).
@@ -13,6 +13,9 @@ import { altUnit, fmtAlt, toUserAlt, type Units } from "@/lib/ui/format";
  * - Editor: drag points, click empty space to add, double-click a point to delete. Accept uplinks it
  *   as the balloon's flight plan (optionally as an aggressive manoeuvre).
  * - Safe floor (red): automatic from forecast weather and terrain; edit and save to override.
+ * - Hover anywhere: the GFS wind profile at that time (panel on the right, same altitude axis) with the
+ *   speed and direction at the hovered altitude. Click (view mode) or drag the slider to scrub time: the
+ *   map shows where the balloon and suggestions would be then, with model precipitation if enabled.
  */
 
 type Mode = "view" | "plan" | "floor";
@@ -30,6 +33,13 @@ interface Props {
   setSelectedSuggestion: (id: string | null) => void;
   onChanged: () => Promise<void>;
   onClose: () => void;
+  suggestKind: "dips" | "fixed";
+  setSuggestKind: (k: "dips" | "fixed") => void;
+  scrubT: number | null;
+  setScrubT: (t: number | null) => void;
+  modelPrecip: boolean;
+  setModelPrecip: (v: boolean) => void;
+  precipInfo: string | null;
 }
 
 export default function PathPlanner(p: Props) {
@@ -46,6 +56,8 @@ export default function PathPlanner(p: Props) {
   const [drag, setDrag] = useState<number | null>(null);
   const svg = useRef<SVGSVGElement>(null);
   const [W, setW] = useState(900);
+  const [hover, setHover] = useState<{ t: number; z: number } | null>(null);
+  const [playing, setPlaying] = useState(false);
 
   useEffect(() => setHorizon(String(horizonH)), [horizonH]);
   useEffect(() => {
@@ -74,7 +86,23 @@ export default function PathPlanner(p: Props) {
   const activePlan = d.state.plan?.points ?? [];
   const autoFloor = pred?.floor ?? [];
   const floor = d.floorOverride?.length ? d.floorOverride : autoFloor;
-  const suggestions = pred?.suggestions ?? [];
+  const suggestions = (pred?.suggestions ?? []).filter((s) => (s.kind ?? "dips") === p.suggestKind);
+  const hasFixed = (pred?.suggestions ?? []).some((s) => s.kind === "fixed");
+
+  // Scrubber playback: one forecast hour per 250 ms, stopping at the end of the horizon.
+  const { scrubT, setScrubT } = p;
+  useEffect(() => {
+    if (!playing) return;
+    const id = setInterval(() => {
+      const t = (scrubT ?? now) + H;
+      if (t > t1) {
+        setPlaying(false);
+        return;
+      }
+      setScrubT(t);
+    }, 250);
+    return () => clearInterval(id);
+  }, [playing, scrubT, now, t1, setScrubT]);
 
   const synoptic: number[] = [];
   for (let t = Math.ceil(t0 / (12 * H)) * 12 * H; t <= t1; t += 12 * H) synoptic.push(t);
@@ -114,7 +142,13 @@ export default function PathPlanner(p: Props) {
   }
 
   function onBgClick(e: React.MouseEvent) {
-    if (!active || drag !== null) return;
+    if (!active) {
+      // View mode: click to scrub to that time.
+      const t = tOf(svgPoint(e).px);
+      if (t >= now && t <= t1) p.setScrubT(Math.round(t / (15 * 60_000)) * 15 * 60_000);
+      return;
+    }
+    if (drag !== null) return;
     const { px, py } = svgPoint(e);
     const t = Math.round(tOf(px) / 60_000) * 60_000;
     if (t < now || t > t1) return;
@@ -123,8 +157,11 @@ export default function PathPlanner(p: Props) {
   }
 
   function onMove(e: React.PointerEvent) {
+    const hp = svgPoint(e);
+    if (hp.px >= ML && hp.px <= W - MR && hp.py >= MT && hp.py <= HGT - MB) setHover({ t: tOf(hp.px), z: zOf(hp.py) });
+    else setHover(null);
     if (drag === null || !active) return;
-    const { px, py } = svgPoint(e);
+    const { px, py } = hp;
     const next = [...active];
     const lo = drag > 0 ? next[drag - 1][0] + 60_000 : now;
     const hi = drag < next.length - 1 ? next[drag + 1][0] - 60_000 : t1;
@@ -184,12 +221,21 @@ export default function PathPlanner(p: Props) {
         <button className={`btn${p.showSpaghetti ? " primary" : ""}`} onClick={() => p.setShowSpaghetti(!p.showSpaghetti)}>
           SUGGESTIONS {p.showSpaghetti ? "ON" : "OFF"}
         </button>
+        {p.showSpaghetti && (
+          <span className="seg">
+            <button className={p.suggestKind === "dips" ? "on" : ""} onClick={() => p.setSuggestKind("dips")} title="Cruise altitudes with the autonomous sounding dips">WITH DIPS</button>
+            <button className={p.suggestKind === "fixed" ? "on" : ""} disabled={!hasFixed} onClick={() => p.setSuggestKind("fixed")} title="Hold each altitude, no dips">FIXED ALT</button>
+          </span>
+        )}
+        <button className={`btn${p.modelPrecip ? " primary" : ""}`} onClick={() => p.setModelPrecip(!p.modelPrecip)} title="HRRR over the US for as long as its run goes, ECMWF beyond and elsewhere">
+          MODEL PRECIP {p.modelPrecip ? "ON" : "OFF"}
+        </button>
         <span style={{ flex: 1 }} />
         {mode === "view" && (
           <>
             <button className="btn" disabled={landed} onClick={() => startPlan()}>EDIT PLAN</button>
             <button className="btn" disabled={landed} onClick={() => startPlan([[now, Math.round(d.state.alt)]])}>NEW PATH</button>
-            {sel && <button className="btn primary" disabled={landed} onClick={() => startPlan(sel.profile)}>USE {sel.cruise / 1000} KM PATH</button>}
+            {sel && <button className="btn primary" disabled={landed} onClick={() => startPlan(sel.profile)}>USE {(sel.cruise / 1000).toFixed(1)} KM {sel.kind === "fixed" ? "FIXED" : "PATH"}</button>}
             <button className="btn" disabled={landed} onClick={startFloor}>EDIT FLOOR</button>
             {d.floorOverride?.length ? <button className="btn" disabled={busy} onClick={autoFloorReset}>AUTO FLOOR</button> : null}
             <button className="btn" disabled={busy || landed || d.lastPacket?.mode === "auto"} onClick={resumeAuto}>RESUME AUTONOMY</button>
@@ -213,7 +259,8 @@ export default function PathPlanner(p: Props) {
         <button className="btn ghost" onClick={p.onClose} aria-label="Close planner">x</button>
       </div>
 
-      <div style={{ position: "relative" }}>
+      <div style={{ display: "flex", alignItems: "stretch" }}>
+      <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
         <svg
           ref={svg}
           viewBox={`0 0 ${W} ${HGT}`}
@@ -222,7 +269,10 @@ export default function PathPlanner(p: Props) {
           style={{ display: "block", cursor: active ? "crosshair" : "default", touchAction: "none" }}
           onPointerMove={onMove}
           onPointerUp={() => setTimeout(() => setDrag(null), 0)}
-          onPointerLeave={() => setDrag(null)}
+          onPointerLeave={() => {
+            setDrag(null);
+            setHover(null);
+          }}
         >
           <rect x={ML} y={MT} width={W - ML - MR} height={HGT - MT - MB} fill="#0a131c" onClick={onBgClick} />
           {yTicks.map((z) => (
@@ -276,6 +326,21 @@ export default function PathPlanner(p: Props) {
           )}
           {flown.length > 1 && <polyline points={poly(flown)} fill="none" stroke="#e9d23b" strokeWidth={2} />}
 
+          {/* scrub time + hover crosshair */}
+          {scrubT != null && scrubT >= t0 && scrubT <= t1 && (
+            <g pointerEvents="none">
+              <line x1={x(scrubT)} x2={x(scrubT)} y1={MT} y2={HGT - MB} stroke="#e9a23b" strokeWidth={1.5} />
+              <text x={x(scrubT) + 3} y={HGT - MB - 4} fill="#e9a23b" fontSize={9}>T+{Math.round((scrubT - now) / H)}h</text>
+            </g>
+          )}
+          {hover && (
+            <g pointerEvents="none">
+              <line x1={ML} x2={W - MR} y1={y(hover.z)} y2={y(hover.z)} stroke="#9fb0bf" strokeWidth={0.7} strokeDasharray="2 3" />
+              <line x1={x(hover.t)} x2={x(hover.t)} y1={MT} y2={HGT - MB} stroke="#9fb0bf" strokeWidth={0.5} strokeDasharray="2 3" />
+              <text x={ML + 4} y={y(hover.z) - 3} fill="#c8d3dc" fontSize={9}>{fmtAlt(hover.z, units)}</text>
+            </g>
+          )}
+
           {/* editor */}
           {active && active.length > 0 && (
             <>
@@ -310,6 +375,42 @@ export default function PathPlanner(p: Props) {
           )}
         </svg>
       </div>
+      <WindPanel
+        winds={pred?.winds ?? []}
+        t={hover?.t ?? scrubT ?? now}
+        z={hover?.z ?? interpAt(forecast, hover?.t ?? scrubT ?? now)}
+        hovering={!!hover}
+        now={now}
+        units={units}
+        HGT={HGT}
+        y={y}
+        MT={MT}
+        MB={MB}
+      />
+      </div>
+
+      <div className="scrub">
+        <button className="btn" onClick={() => {
+          if (!playing && (scrubT == null || scrubT >= t1 - H)) setScrubT(now);
+          setPlaying(!playing);
+        }}>{playing ? "❚❚" : "▶"}</button>
+        <input
+          type="range"
+          min={now}
+          max={t1}
+          step={15 * 60_000}
+          value={Math.max(now, Math.min(t1, scrubT ?? now))}
+          onChange={(e) => {
+            setPlaying(false);
+            setScrubT(Number(e.target.value));
+          }}
+        />
+        <span className="k" style={{ textTransform: "none", minWidth: 150 }}>
+          {scrubT != null ? `T+${((scrubT - now) / H).toFixed(1)}h · ${new Date(scrubT).toISOString().slice(5, 16).replace("T", " ")}Z` : "scrub to see positions on the map"}
+        </span>
+        {scrubT != null && <button className="btn ghost" onClick={() => { setPlaying(false); setScrubT(null); }}>clear</button>}
+        {p.modelPrecip && p.precipInfo && <span className="k" style={{ textTransform: "none", color: "#9fd3a9" }}>{p.precipInfo}</span>}
+      </div>
 
       <div className="planner-foot">
         <span><i style={{ background: "#e9d23b" }} /> flown</span>
@@ -320,7 +421,7 @@ export default function PathPlanner(p: Props) {
         {mode !== "view" && <span className="k" style={{ textTransform: "none" }}>drag points · click to add · double-click to delete · {altUnit(units)} shown on axis</span>}
         {sel && mode === "view" && (
           <span style={{ color: "#7dff9a" }}>
-            cruise {fmtAlt(sel.cruise, units)} · {sel.soundings} sounding{sel.soundings === 1 ? "" : "s"} in {horizonH} h
+            cruise {fmtAlt(sel.cruise, units)} · {sel.kind === "fixed" ? "fixed altitude" : `${sel.soundings} sounding${sel.soundings === 1 ? "" : "s"} in ${horizonH} h`}
           </span>
         )}
         {msg && <span className={msg.ok ? "ok" : "err"} style={{ margin: 0 }}>{msg.text}</span>}
@@ -340,4 +441,92 @@ function interpAt(s: AltPoint[], t: number) {
     }
   }
   return s[s.length - 1][1];
+}
+
+/**
+ * GFS wind profile at the forecast position for time t, on the planner's altitude axis: speed (blue),
+ * direction (amber, 0–360° across the panel), a line at the hovered altitude and a compass arrow showing
+ * where the wind would carry the balloon there.
+ */
+function WindPanel(p: {
+  winds: WindProfile[];
+  t: number;
+  z: number;
+  hovering: boolean;
+  now: number;
+  units: Units;
+  HGT: number;
+  y: (z: number) => number;
+  MT: number;
+  MB: number;
+}) {
+  const PW = 240;
+  const { winds, t, z, units, HGT, y } = p;
+  let prof: WindProfile | null = null;
+  for (const w of winds) if (!prof || Math.abs(w.t - t) < Math.abs(prof.t - t)) prof = w;
+  if (!prof || Math.abs(prof.t - t) > 2 * H) {
+    return (
+      <div style={{ width: PW, borderLeft: "1px solid var(--line2)", padding: 8 }} className="k">
+        Wind profile appears once the forecast has winds.
+      </div>
+    );
+  }
+  const levels = prof.u.map((u, i) => ({ z: i * WIND_DZ, spd: Math.hypot(u, prof!.v[i]), dir: windDir(u, prof!.v[i]) }));
+  const maxSpd = Math.max(30, ...levels.map((l) => l.spd));
+  const X0 = 8;
+  const X1 = PW - 8;
+  const xs = (v: number) => X0 + (v / maxSpd) * (X1 - X0);
+  const xd = (d: number) => X0 + (d / 360) * (X1 - X0);
+  const zc = Math.max(0, Math.min(WIND_TOP, z));
+  const i0 = Math.min(levels.length - 2, Math.floor(zc / WIND_DZ));
+  const f = zc / WIND_DZ - i0;
+  const u = prof.u[i0] + f * (prof.u[i0 + 1] - prof.u[i0]);
+  const v = prof.v[i0] + f * (prof.v[i0 + 1] - prof.v[i0]);
+  const spd = Math.hypot(u, v);
+  const from = windDir(u, v);
+  const to = (from + 180) % 360;
+  const rad = (to * Math.PI) / 180;
+  const C = 34;
+  const L = 24 * Math.min(1, 0.35 + spd / maxSpd);
+  // Direction trace: break the line where it wraps across 0/360.
+  const dirSegs: string[][] = [[]];
+  levels.forEach((l, i) => {
+    if (i && Math.abs(l.dir - levels[i - 1].dir) > 180) dirSegs.push([]);
+    dirSegs[dirSegs.length - 1].push(`${xd(l.dir).toFixed(1)},${y(l.z).toFixed(1)}`);
+  });
+  return (
+    <svg width={PW} height={HGT} style={{ display: "block", borderLeft: "1px solid var(--line2)", background: "#081018", flex: "none" }}>
+      {[0, 90, 180, 270, 360].map((d) => (
+        <line key={d} x1={xd(d)} x2={xd(d)} y1={p.MT} y2={HGT - p.MB} stroke="#132131" />
+      ))}
+      {dirSegs.map((pts, i) => pts.length > 1 && <polyline key={i} points={pts.join(" ")} fill="none" stroke="#e9a23b" strokeWidth={1} opacity={0.75} />)}
+      <polyline points={levels.map((l) => `${xs(l.spd).toFixed(1)},${y(l.z).toFixed(1)}`).join(" ")} fill="none" stroke="#5a7bff" strokeWidth={1.6} />
+      <line x1={0} x2={PW} y1={y(zc)} y2={y(zc)} stroke="#e8eef3" strokeWidth={1} />
+      <circle cx={PW - C - 6} cy={C + 6} r={C} fill="#0a131c" stroke="#e8eef3" strokeWidth={1.2} />
+      <text x={PW - C - 6} y={14} fill="#7d8fa1" fontSize={8} textAnchor="middle">N</text>
+      <line
+        x1={PW - C - 6 - Math.sin(rad) * L}
+        y1={C + 6 + Math.cos(rad) * L}
+        x2={PW - C - 6 + Math.sin(rad) * L}
+        y2={C + 6 - Math.cos(rad) * L}
+        stroke="#e8eef3"
+        strokeWidth={1.6}
+        markerEnd="url(#wp-arrow)"
+      />
+      <defs>
+        <marker id="wp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M0,0 L10,5 L0,10 z" fill="#e8eef3" />
+        </marker>
+      </defs>
+      <g fontSize={10} fill="#e8eef3">
+        <text x={8} y={y(zc) < 80 ? y(zc) + 14 : y(zc) - 44}>{fmtAlt(zc, units)}</text>
+        <text x={8} y={y(zc) < 80 ? y(zc) + 27 : y(zc) - 31}>{fmtSpeed(spd, units)} from {String(from).padStart(3, "0")}°</text>
+        <text x={8} y={y(zc) < 80 ? y(zc) + 40 : y(zc) - 18} fill="#9fb0bf">
+          toward {String(to).padStart(3, "0")}° · T+{((prof.t - p.now) / H).toFixed(0)}h
+        </text>
+      </g>
+      <text x={X0} y={HGT - 8} fill="#5a7bff" fontSize={8}>speed 0–{fmtSpeed(maxSpd, units)}</text>
+      <text x={X1} y={HGT - 8} fill="#e9a23b" fontSize={8} textAnchor="end">dir 0–360°</text>
+    </svg>
+  );
 }

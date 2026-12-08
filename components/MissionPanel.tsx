@@ -103,6 +103,7 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
       <WeatherAlerts p={p} units={units} />
       <div className="k" style={{ marginBottom: 10, textTransform: "none" }}>
         mode <span style={{ color: "var(--hi)" }}>{(p.mode ?? "auto").toUpperCase()}</span>
+        {s.auto?.band ? <span> · strat band {(s.auto.band.min / 1000).toFixed(0)}–{(s.auto.band.max / 1000).toFixed(0)} km</span> : null}
         {p.nextSounding ? <> · next sounding {new Date(p.nextSounding).toISOString().slice(11, 13)}Z {new Date(p.nextSounding).toISOString().slice(5, 10)}</> : null}
         {p.floor ? <> · floor {fmtAlt(p.floor, units)}</> : null}
       </div>
@@ -115,7 +116,7 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
       </div>
 
       <div style={{ position: "absolute", right: -4, top: 70 }}>
-        <BalloonGlyph fill={p.fill} />
+        <BalloonGlyph fill={p.fill} superpressure={(p.superpressure ?? 0) / Math.max(1, p.P)} loading={(p.ice ?? 0) + (p.water ?? 0)} />
       </div>
 
       <div className="k">Mission clock</div>

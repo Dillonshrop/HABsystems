@@ -39,6 +39,29 @@ function legSeconds(cruise: number, bottom: number) {
 }
 export const AUTO_BAND = 1200; // m cruise dead band
 
+/** Altitude band an autonomous balloon keeps to (stratospheric profile). */
+export interface Band {
+  min: number;
+  max: number;
+}
+export const STRAT_BAND: Band = { min: 9000, max: 24000 };
+/** Margins kept inside the band in autonomous flight: dips bottom out 2.5 km above it (the autopilot can
+ * overshoot a dip bottom by ~1 km), cruise stays 1.5 km below its top. */
+export const BAND_MARGIN = 1500;
+export const BAND_BOTTOM_MARGIN = 2500;
+/** Bigger, heavier envelope that floats at ~20–22 km, and more ballast to spend up there. */
+export const STRAT_PARAMS = { vMax: 130, envelopeMass: 4.0 };
+export const STRAT_BALLAST = 5;
+
+export function clampCruise(cruise: number, band: Band | null | undefined) {
+  if (!band) return cruise;
+  return Math.max(band.min + BAND_BOTTOM_MARGIN + 2500, Math.min(band.max - BAND_MARGIN, cruise));
+}
+/** Safe floor with the band's lower edge: autonomous flight treats the band bottom as a floor. */
+export function bandFloor(floor: number, band: Band | null | undefined) {
+  return band ? Math.max(floor, band.min) : floor;
+}
+
 /** [t ms, alt m] series, linear between points, clamped at the ends. */
 export type Series = [number, number][];
 
@@ -90,6 +113,7 @@ export function planDips(opts: {
   lon: number;
   perDay: 0 | 1 | 2;
   floorAt: (t: number) => number;
+  band?: Band | null; // stratospheric profile: dips stay BAND_MARGIN above the band bottom
   keep?: Dip[]; // dips from the previous plan; any already under way are always completed
 }): Dip[] {
   const { from, to, cruise, lon, perDay, floorAt } = opts;
@@ -108,7 +132,8 @@ export function planDips(opts: {
       const best = score(cands[0]) <= score(cands[1]) ? cands[0] : cands[1];
       if (S !== best) continue;
     }
-    const bottom = Math.round(Math.max(floorAt(S) + 300, cruise - DIP_MAX_DEPTH) / 100) * 100;
+    const bandBottom = opts.band ? opts.band.min + BAND_BOTTOM_MARGIN : -Infinity;
+    const bottom = Math.round(Math.max(floorAt(S) + 300, cruise - DIP_MAX_DEPTH, bandBottom) / 100) * 100;
     if (bottom > cruise - 2500) continue;
     const leg = legSeconds(cruise, bottom) * 1000;
     const dip: Dip = { synoptic: S, start: S - leg, bottom, end: S + 15 * 60_000 + leg, cruise };

@@ -1,13 +1,18 @@
 "use client";
 
 import L from "leaflet";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
+import type { PathPoint } from "@/lib/store/types";
+import type { PrecipWindow } from "@/lib/wx/precip";
 import { unwrap } from "@/lib/ui/format";
+import { renderPrecip } from "@/lib/ui/precip";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
 const YELLOW = "#e9d23b";
+const EOX = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/GoogleMapsCompatible";
+const CARTO_LABELS = "https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png";
 const GEO_IR = ["GOES-East_ABI_Band13_Clean_Infrared", "GOES-West_ABI_Band13_Clean_Infrared", "Himawari_AHI_Band13_Clean_Infrared"];
 
 /** Altitude → color for spaghetti trajectories (low = blue, high = magenta). */
@@ -34,6 +39,27 @@ interface Props {
   clouds: boolean;
   bottomInset: number;
   leftInset: number;
+  suggestKind: "dips" | "fixed";
+  scrubT: number | null; // planner time scrubber: show where the balloon (and suggestions) would be
+  modelPrecip: boolean; // model precipitation overlay at scrubT
+  onPrecipInfo?: (text: string | null) => void;
+}
+
+/** Position on a forecast path at time t (linear between points), or null outside it. */
+function pathAt(path: PathPoint[], t: number): PathPoint | null {
+  if (!path.length || t < path[0][0] || t > path[path.length - 1][0]) return null;
+  for (let i = 1; i < path.length; i++) {
+    if (t <= path[i][0]) {
+      const a = path[i - 1];
+      const b = path[i];
+      const f = (t - a[0]) / Math.max(1, b[0] - a[0]);
+      let dl = b[2] - a[2];
+      if (dl > 180) dl -= 360;
+      if (dl < -180) dl += 360;
+      return [t, a[1] + f * (b[1] - a[1]), a[2] + f * dl, a[3] + f * (b[3] - a[3])];
+    }
+  }
+  return path[path.length - 1];
 }
 
 export default function FleetMap(props: Props) {
@@ -46,6 +72,10 @@ export default function FleetMap(props: Props) {
   const baseLayer = useRef<L.LayerGroup | null>(null);
   const radarLayer = useRef<L.TileLayer | null>(null);
   const cloudLayer = useRef<L.LayerGroup | null>(null);
+  const scrubLayer = useRef<L.LayerGroup | null>(null);
+  const precipLayer = useRef<L.ImageOverlay | null>(null);
+  const precipCache = useRef(new Map<string, { at: number; w: PrecipWindow | null; loading: boolean }>());
+  const [precipTick, setPrecipTick] = useState(0);
   const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion });
   cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion };
   const centered = useRef<string | null>(null);
@@ -63,6 +93,7 @@ export default function FleetMap(props: Props) {
     fleetLayer.current = L.layerGroup().addTo(m);
     selLayer.current = L.layerGroup().addTo(m);
     launchLayer.current = L.layerGroup().addTo(m);
+    scrubLayer.current = L.layerGroup().addTo(m);
     // Balloon markers don't bubble clicks, so a map click means empty space: pick a launch point, or deselect.
     m.on("click", (e) => {
       if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
@@ -79,7 +110,8 @@ export default function FleetMap(props: Props) {
     if (el.current) el.current.style.cursor = launchMode ? "crosshair" : "";
   }, [launchMode]);
 
-  // Basemap: Esri dark gray canvas (navy-tinted) or Esri World Imagery with boundary/place labels.
+  // Basemap: Esri dark gray canvas (navy-tinted), or EOX Sentinel-2 cloudless imagery with CARTO's
+  // minimal light labels (cleaner than a full reference overlay).
   useEffect(() => {
     const g = baseLayer.current;
     if (!g) return;
@@ -93,12 +125,13 @@ export default function FleetMap(props: Props) {
       }).addTo(g);
       L.tileLayer(`${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, { pane: "labels", maxZoom: 16 }).addTo(g);
     } else {
-      L.tileLayer(`${ESRI}/World_Imagery/MapServer/tile/{z}/{y}/{x}`, {
+      L.tileLayer(`${EOX}/{z}/{y}/{x}.jpg`, {
         pane: "base",
+        maxNativeZoom: 14,
         maxZoom: 18,
-        attribution: "Esri, Maxar, Earthstar Geographics, USDA, USGS, AeroGRID, IGN, GIS user community",
+        attribution: 'Sentinel-2 cloudless 2024 by <a href="https://s2maps.eu">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2024)',
       }).addTo(g);
-      L.tileLayer(`${ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, { pane: "labels", maxZoom: 18 }).addTo(g);
+      L.tileLayer(CARTO_LABELS, { pane: "labels", maxZoom: 18, subdomains: "abcd", attribution: "© OpenStreetMap contributors © CARTO" }).addTo(g);
     }
   }, [mapStyle]);
 
@@ -211,14 +244,18 @@ export default function FleetMap(props: Props) {
     const shiftFor = (pts: [number, number][]) => (pts.length ? endLon - pts[0][1] : 0);
     L.polyline(tr, { color: YELLOW, weight: 2.5, interactive: false }).addTo(g);
     // Suggested flights (cruise + sounding dips on GFS): click one to pick it for the planner.
-    for (const sg of showSpaghetti ? (detail.prediction?.suggestions ?? []) : []) {
+    const kindOf = (k?: string) => k ?? "dips";
+    for (const sg of showSpaghetti ? (detail.prediction?.suggestions ?? []).filter((x) => kindOf(x.kind) === props.suggestKind) : []) {
       const pts = unwrap(sg.path.map((p) => [p[1], p[2]] as [number, number]));
       const sh = shiftFor(pts);
       const shifted = pts.map(([a, b]) => [a, b + sh] as [number, number]);
       const on = sg.id === selectedSuggestion;
       L.polyline(shifted, { color: altColor(sg.cruise), weight: on ? 3 : 1.2, opacity: on ? 1 : selectedSuggestion ? 0.3 : 0.75, bubblingMouseEvents: false })
         .on("click", () => cb.current.onPickSuggestion(on ? null : sg.id))
-        .bindTooltip(`${(sg.cruise / 1000).toFixed(0)} km cruise · ${sg.soundings} soundings`, { sticky: true, className: "fc-tip" })
+        .bindTooltip(
+          sg.kind === "fixed" ? `${(sg.cruise / 1000).toFixed(1)} km fixed altitude` : `${(sg.cruise / 1000).toFixed(1)} km cruise · ${sg.soundings} sounding dips`,
+          { sticky: true, className: "fc-tip" },
+        )
         .addTo(g);
       const last = shifted.at(-1);
       if (last) {
@@ -273,11 +310,102 @@ export default function FleetMap(props: Props) {
       const pt = m.project([detail.state.lat, endLon]).subtract([props.leftInset / 2, -props.bottomInset / 2]);
       m.panTo(m.unproject(pt));
     }
-  }, [detail, selected, showSpaghetti, selectedSuggestion]);
+  }, [detail, selected, showSpaghetti, selectedSuggestion, props.suggestKind]);
 
   useEffect(() => {
     if (!selected) centered.current = null;
   }, [selected]);
+
+  // Display longitude offset that lines forecast paths up with the unwrapped flown track.
+  const displayShift = (path: PathPoint[]) => {
+    if (!detail || !path.length) return 0;
+    const tr = unwrap(detail.track.map((p) => [p[1], p[2]] as [number, number]));
+    const endLon = tr.at(-1)?.[1] ?? detail.state.lon;
+    return endLon - path[0][2];
+  };
+
+  // Time scrubber: the balloon's forecast position (and each visible suggestion's) at scrubT.
+  useEffect(() => {
+    const g = scrubLayer.current;
+    if (!g) return;
+    g.clearLayers();
+    const { scrubT } = props;
+    if (!detail || detail.id !== selected || scrubT == null) return;
+    const fp = detail.prediction?.path ?? [];
+    const unwrapPath = (path: PathPoint[]) => {
+      const ll = unwrap(path.map((p) => [p[1], p[2]] as [number, number]));
+      return path.map((p, i) => [p[0], ll[i][0], ll[i][1], p[3]] as PathPoint);
+    };
+    if (showSpaghetti) {
+      for (const sg of (detail.prediction?.suggestions ?? []).filter((x) => (x.kind ?? "dips") === props.suggestKind)) {
+        const up = unwrapPath(sg.path);
+        const q = pathAt(up, scrubT);
+        if (!q) continue;
+        const on = sg.id === selectedSuggestion;
+        L.circleMarker([q[1], q[2] + displayShift(up)], { radius: on ? 5 : 3, color: altColor(sg.cruise), weight: 1.5, fillColor: "#0e1a26", fillOpacity: 1, interactive: false }).addTo(g);
+      }
+    }
+    const up = unwrapPath(fp);
+    const q = pathAt(up, scrubT);
+    if (q) {
+      const ll: [number, number] = [q[1], q[2] + displayShift(up)];
+      L.circleMarker(ll, { radius: 7, color: "#e9d23b", weight: 2, fillColor: "#e9d23b", fillOpacity: 0.35, interactive: false }).addTo(g);
+      const h = Math.round((scrubT - Date.now()) / 3600_000);
+      L.marker(ll, {
+        icon: L.divIcon({ className: "", html: `<span class="lbl sel">T${h >= 0 ? "+" : ""}${h}h · ${(q[3] / 1000).toFixed(1)} km</span>`, iconAnchor: [-10, 8] }),
+        interactive: false,
+      }).addTo(g);
+    }
+  }, [detail, selected, props.scrubT, showSpaghetti, selectedSuggestion, props.suggestKind]);
+
+  // Model precipitation at scrubT, around the balloon's forecast position then.
+  useEffect(() => {
+    const m = map.current;
+    const clear = () => {
+      precipLayer.current?.remove();
+      precipLayer.current = null;
+    };
+    const { scrubT, modelPrecip, onPrecipInfo } = props;
+    if (!m || !modelPrecip || !detail || detail.id !== selected) {
+      clear();
+      onPrecipInfo?.(null);
+      return;
+    }
+    const t = scrubT ?? Date.now();
+    const fp = detail.prediction?.path ?? [];
+    const ll = unwrap(fp.map((p) => [p[1], p[2]] as [number, number]));
+    const up = fp.map((p, i) => [p[0], ll[i][0], ll[i][1], p[3]] as PathPoint);
+    const q = pathAt(up, t) ?? up[0] ?? [t, detail.state.lat, detail.state.lon, 0];
+    const lon = q[2] + displayShift(up);
+    const cLat = Math.max(-60, Math.min(60, Math.round(q[1] / 8) * 8));
+    const cLon = Math.round(lon / 10) * 10;
+    const key = `${cLat}:${cLon}`;
+    const cache = precipCache.current;
+    const hit = cache.get(key);
+    const stale = !hit || (!hit.loading && (hit.w?.pending ? Date.now() - hit.at > 60_000 : Date.now() - hit.at > 30 * 60_000));
+    if (stale) {
+      cache.set(key, { at: Date.now(), w: hit?.w ?? null, loading: true });
+      fetch(`/api/wx/precip?lat=${cLat}&lon=${cLon}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((w: PrecipWindow | null) => cache.set(key, { at: Date.now(), w, loading: false }))
+        .catch(() => cache.set(key, { at: Date.now(), w: null, loading: false }))
+        .finally(() => setPrecipTick((n) => n + 1));
+    }
+    const w = cache.get(key)?.w;
+    const img = w ? renderPrecip(w, t) : null;
+    if (!img) {
+      clear();
+      onPrecipInfo?.(cache.get(key)?.loading ? "loading model precipitation…" : w?.pending ? "model precipitation: waiting for request budget" : "no model precipitation for this time");
+      return;
+    }
+    if (precipLayer.current) {
+      precipLayer.current.setUrl(img.url);
+      precipLayer.current.setBounds(L.latLngBounds(img.bounds));
+    } else {
+      precipLayer.current = L.imageOverlay(img.url, img.bounds, { pane: "wx", opacity: 0.8, interactive: false, attribution: "Model precip: ECMWF, NOAA HRRR via Open-Meteo" }).addTo(m);
+    }
+    onPrecipInfo?.(`${img.source} precip · valid ${new Date(img.validAt).toISOString().slice(5, 13).replace("T", " ")}Z${w?.pending ? " (HRRR pending)" : ""}`);
+  }, [detail, selected, props.scrubT, props.modelPrecip, precipTick]);
 
   // Launch point marker.
   useEffect(() => {

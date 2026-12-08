@@ -69,6 +69,7 @@ export interface AutoConfig {
   enabled: boolean;
   cruise: number | null; // m, set when the balloon first reaches float
   soundings: 0 | 1 | 2 | null; // per day; null = decide from remaining ballast
+  band?: import("./autonomy").Band | null; // stratospheric profile: keep within this altitude band
 }
 
 export interface BalloonState {

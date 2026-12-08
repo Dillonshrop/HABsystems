@@ -33,6 +33,10 @@ export default function Ops() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [plannerOpen, setPlannerOpen] = useState(false);
   const [selectedSuggestion, setSelectedSuggestion] = useState<string | null>(null);
+  const [suggestKind, setSuggestKind] = useState<"dips" | "fixed">("dips");
+  const [scrubT, setScrubT] = useState<number | null>(null);
+  const [modelPrecip, setModelPrecip] = useState(false);
+  const [precipInfo, setPrecipInfo] = useState<string | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
   const [now, setNow] = useState(0); // set after mount to avoid a hydration mismatch
   const [err, setErr] = useState<string | null>(null);
@@ -44,6 +48,7 @@ export default function Ops() {
     setMapStyle((localStorage.getItem("hab.map") as MapStyle) || "dark");
     setRadar(localStorage.getItem("hab.radar") === "on");
     setClouds(localStorage.getItem("hab.clouds") === "on");
+    setSuggestKind(localStorage.getItem("hab.suggestKind") === "fixed" ? "fixed" : "dips");
     setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
@@ -58,6 +63,7 @@ export default function Ops() {
   const saveMapStyle = persist<MapStyle>(setMapStyle, "hab.map", (v) => v);
   const saveRadar = persist<boolean>(setRadar, "hab.radar", (v) => (v ? "on" : "off"));
   const saveClouds = persist<boolean>(setClouds, "hab.clouds", (v) => (v ? "on" : "off"));
+  const saveSuggestKind = persist<"dips" | "fixed">(setSuggestKind, "hab.suggestKind", (v) => v);
 
   const reloadSites = useCallback(async () => {
     const r = await fetch("/api/sites", { cache: "no-store" });
@@ -109,6 +115,7 @@ export default function Ops() {
   useEffect(() => {
     setDetail(null);
     setSelectedSuggestion(null);
+    setScrubT(null);
     if (selected) loadDetail(selected);
     else setPlannerOpen(false);
   }, [selected, loadDetail]);
@@ -150,14 +157,26 @@ export default function Ops() {
         mapStyle={mapStyle}
         radar={radar}
         clouds={clouds}
-        bottomInset={plannerOpen && detail ? 330 : 0}
+        bottomInset={plannerOpen && detail ? 370 : 0}
         leftInset={panelOpen ? 340 : 0}
+        suggestKind={suggestKind}
+        scrubT={plannerOpen ? scrubT : null}
+        modelPrecip={plannerOpen && modelPrecip}
+        onPrecipInfo={setPrecipInfo}
       />
 
       <div className="topbar">
         <span className="chip" title={`Last simulation tick ${fleet?.lastTick ? ago(now - fleet.lastTick) : "—"} · last weather poll ${fleet?.lastWeather ? ago(now - fleet.lastWeather) : "—"}`}>
           <b>{now ? `${new Date(now).toISOString().slice(0, 19).replace("T", " ")}Z` : "—"}</b>
         </span>
+      </div>
+
+      <div className="layerbar" aria-label="Map layers">
+        <button className={mapStyle === "dark" ? "on" : ""} onClick={() => saveMapStyle("dark")} title="Dark gray basemap">DARK</button>
+        <button className={mapStyle === "hybrid" ? "on" : ""} onClick={() => saveMapStyle("hybrid")} title="Satellite imagery with labels">SAT</button>
+        <span className="sep-v" />
+        <button className={radar ? "on" : ""} onClick={() => saveRadar(!radar)} title="RainViewer radar (latest)">RADAR</button>
+        <button className={clouds ? "on" : ""} onClick={() => saveClouds(!clouds)} title="Infrared satellite clouds">CLOUDS</button>
       </div>
 
       {!panelOpen && (
@@ -225,6 +244,13 @@ export default function Ops() {
           setSelectedSuggestion={setSelectedSuggestion}
           onChanged={refreshAll}
           onClose={() => setPlannerOpen(false)}
+          suggestKind={suggestKind}
+          setSuggestKind={saveSuggestKind}
+          scrubT={scrubT}
+          setScrubT={setScrubT}
+          modelPrecip={modelPrecip}
+          setModelPrecip={setModelPrecip}
+          precipInfo={precipInfo}
         />
       )}
 

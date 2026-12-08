@@ -187,7 +187,7 @@ function barb(x: number, y: number, u: number, v: number, len = 22) {
 
 export default function SkewT({ samples, fill, width = 320 }: { samples: SoundingSample[]; fill?: SoundingSample[]; width?: number }) {
   const W = width;
-  const PW = W - 46; // plot width (barbs on the right)
+  const PW = W - 26 - 52; // plot width (left axis labels, wind barbs in the right margin)
   const PH = Math.round(W * 1.15);
   const ML = 26;
   const MT = 6;
@@ -277,7 +277,7 @@ export default function SkewT({ samples, fill, width = 320 }: { samples: Soundin
   for (const l of prof) {
     if (lastP - l.p < 25 * (l.p / 600)) continue;
     lastP = l.p;
-    barbs.push(barb(ML + PW + 22, yOf(l.p), l.u, l.v, 18));
+    barbs.push(barb(ML + PW + 26, yOf(l.p), l.u, l.v, 18));
   }
 
   // Hodograph (kt), coloured by height above the lowest level.

@@ -57,10 +57,22 @@ export type AltPoint = [number, number];
 /** A suggested flight: an altitude schedule (cruise + sounding dips) and where GFS winds would take it. */
 export interface Suggestion {
   id: string;
+  kind?: "dips" | "fixed"; // with the autonomous sounding dips, or holding the altitude
   cruise: number; // m
   soundings: number; // dips within the horizon
   profile: AltPoint[]; // the plan the autopilot would follow
   path: PathPoint[];
+}
+
+/** Wind every WIND_DZ m from 0 to WIND_TOP m (GFS, at the forecast position at time t). */
+export const WIND_DZ = 500;
+export const WIND_TOP = 25000;
+export interface WindProfile {
+  t: number;
+  lat: number;
+  lon: number;
+  u: number[];
+  v: number[];
 }
 
 export interface Prediction {
@@ -72,6 +84,7 @@ export interface Prediction {
   floor: AltPoint[]; // auto safe floor along the forecast path (hourly)
   suggestions: Suggestion[];
   suggestionsAt: number;
+  winds?: WindProfile[]; // hourly GFS wind profile at the forecast position (planner hover readout)
   spaghetti?: { alt: number; path: PathPoint[] }[]; // legacy
 }
 

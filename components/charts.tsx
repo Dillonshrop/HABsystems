@@ -80,22 +80,66 @@ export function SoundingChart({ samples, units }: { samples: [number, number, nu
 }
 
 /** Envelope outline whose width follows the fill fraction (zero-pressure balloons are slack below ceiling). */
-export function BalloonGlyph({ fill }: { fill: number }) {
-  const f = Math.max(0.15, Math.min(1, fill));
-  const w = 18 + 26 * Math.sqrt(f);
-  const top = 8;
-  const bulge = 40 + 20 * f;
+/**
+ * Envelope as it looks now. A zero-pressure balloon's lift gas sits in a bubble at the crown and the rest
+ * of the film hangs slack beneath it; the bubble grows (volume ∝ fill) until at full inflation the
+ * envelope takes its natural teardrop shape. Superpressure bulges it slightly; ice/water tints the film.
+ */
+export function BalloonGlyph({ fill, superpressure = 0, loading = 0 }: { fill: number; superpressure?: number; loading?: number }) {
+  const f = Math.max(0.01, Math.min(1, fill));
+  const TOP = 8;
+  const H = 150; // crown to the film's bottom fitting
+  const R = 38 * (1 + Math.min(0.05, Math.max(0, superpressure)) * 0.8);
+  const k = Math.cbrt(f); // bubble scale: volume ∝ k³
+  const hb = H * k;
+  const rb = R * k;
+  const shape = (x: number) => Math.sin(Math.PI * Math.pow(Math.max(0, Math.min(1, x)), 0.7)); // natural shape
+  const n = 28;
+  const right: string[] = [];
+  const left: string[] = [];
+  for (let i = 0; i <= n; i++) {
+    const x = i / n;
+    const yy = TOP + x * hb;
+    const r = Math.max(f < 0.98 && x > 0.96 ? 2.5 : 0, rb * shape(x));
+    right.push(`${(50 + r).toFixed(1)} ${yy.toFixed(1)}`);
+    left.unshift(`${(50 - r).toFixed(1)} ${yy.toFixed(1)}`);
+  }
+  const bubble = `M${right.join(" L")} L${left.join(" L")} Z`;
+  // Slack film below the bubble: gathered, slightly rippled.
+  const tailTop = TOP + hb;
+  const bottom = TOP + H;
+  const tail: string[] = [];
+  if (bottom - tailTop > 2) {
+    const m = 8;
+    for (let i = 0; i <= m; i++) {
+      const yy = tailTop + ((bottom - tailTop) * i) / m;
+      const w = 2.6 + (i % 2 ? 0.9 : 0) - (1.2 * i) / m;
+      tail.push(`${(50 + w).toFixed(1)} ${yy.toFixed(1)}`);
+    }
+    for (let i = m; i >= 0; i--) {
+      const yy = tailTop + ((bottom - tailTop) * i) / m;
+      const w = 2.6 + (i % 2 ? 0 : 0.9) - (1.2 * i) / m;
+      tail.push(`${(50 - w).toFixed(1)} ${yy.toFixed(1)}`);
+    }
+  }
+  const iced = loading >= 0.05;
+  const film = iced ? "#cfe8ff" : "#b9c6d8";
+  const gores = [-0.6, -0.25, 0.25, 0.6].map((g) => {
+    const pts: string[] = [];
+    for (let i = 0; i <= n; i++) {
+      const x = i / n;
+      pts.push(`${(50 + g * rb * shape(x)).toFixed(1)} ${(TOP + x * hb).toFixed(1)}`);
+    }
+    return `M${pts.join(" L")}`;
+  });
   return (
     <svg viewBox="0 0 100 200" style={{ width: 86 }} aria-hidden="true">
-      <path
-        d={`M${50 - w} ${top} L${50 + w} ${top} L${50 + w * 1.12} ${bulge} L54 168 L46 168 L${50 - w * 1.12} ${bulge} Z`}
-        fill="#b9c6d8"
-        fillOpacity={0.22 + 0.2 * f}
-        stroke="#d8e2ee"
-        strokeWidth={0.8}
-      />
-      <path d={`M50 ${top} L50 168 M${50 - w / 2} ${top} L48 168 M${50 + w / 2} ${top} L52 168`} stroke="#d8e2ee" strokeWidth={0.4} fill="none" />
-      <line x1={50} y1={168} x2={50} y2={182} stroke="#d8e2ee" strokeWidth={0.8} />
+      {tail.length > 0 && <path d={`M${tail.join(" L")} Z`} fill={film} fillOpacity={0.35} stroke="#d8e2ee" strokeWidth={0.5} />}
+      <path d={bubble} fill={film} fillOpacity={0.22 + 0.25 * f} stroke={iced ? "#e6f4ff" : "#d8e2ee"} strokeWidth={iced ? 1.2 : 0.8} />
+      {gores.map((d, i) => (
+        <path key={i} d={d} stroke="#d8e2ee" strokeWidth={0.35} fill="none" opacity={0.7} />
+      ))}
+      <line x1={50} y1={bottom} x2={50} y2={182} stroke="#d8e2ee" strokeWidth={0.8} />
       <rect x={44} y={182} width={12} height={12} fill="#8c9aab" />
     </svg>
   );

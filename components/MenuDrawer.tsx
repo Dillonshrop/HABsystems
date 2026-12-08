@@ -100,7 +100,7 @@ function MapLayers({ mapStyle, setMapStyle, radar, setRadar, clouds, setClouds }
     <div>
       <div className="k" style={{ marginBottom: 6 }}>Basemap</div>
       <label className="opt"><input type="radio" checked={mapStyle === "dark"} onChange={() => setMapStyle("dark")} /> Dark gray (Esri)</label>
-      <label className="opt"><input type="radio" checked={mapStyle === "hybrid"} onChange={() => setMapStyle("hybrid")} /> Satellite hybrid (Esri imagery + labels)</label>
+      <label className="opt"><input type="radio" checked={mapStyle === "hybrid"} onChange={() => setMapStyle("hybrid")} /> Satellite (Sentinel-2 cloudless + minimal labels)</label>
       <div className="sep" />
       <div className="k" style={{ marginBottom: 6 }}>Weather overlays</div>
       <label className="opt"><input type="checkbox" checked={radar} onChange={(e) => setRadar(e.target.checked)} /> Radar · RainViewer (latest frame, refreshes every 5 min)</label>

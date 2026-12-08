@@ -11,11 +11,14 @@ import {
   type Command,
   type StepWx,
 } from "./balloon";
-import { autoPlan, AUTO_BAND, seriesAt, soundingsPerDay, type Series } from "./autonomy";
+import { autoPlan, AUTO_BAND, bandFloor, clampCruise, seriesAt, soundingsPerDay, STRAT_BALLAST, STRAT_BAND, STRAT_PARAMS, type Series } from "./autonomy";
 import { GAS, R_EARTH } from "./constants";
 import { solarElevation } from "./solar";
 import {
   getStore,
+  WIND_DZ,
+  WIND_TOP,
+  type WindProfile,
   type AltPoint,
   type BalloonRecord,
   type CommandRecord,
@@ -173,8 +176,9 @@ function recordSounding(rec: BalloonRecord, col: EnvColumn | null) {
 
 function floorFor(rec: BalloonRecord, t: number) {
   const fallback = rec.state.ground + 1500;
-  if (rec.floorOverride?.length) return seriesAt(rec.floorOverride, t, fallback);
-  return seriesAt(rec.prediction?.floor, t, fallback);
+  const band = rec.state.auto?.band;
+  if (rec.floorOverride?.length) return bandFloor(seriesAt(rec.floorOverride, t, fallback), band);
+  return bandFloor(seriesAt(rec.prediction?.floor, t, fallback), band);
 }
 
 function isFull(s: BalloonState, p: BalloonParams, col: EnvColumn | null) {
@@ -193,10 +197,10 @@ function runAutonomy(rec: BalloonRecord, s: BalloonState, col: EnvColumn | null,
   const full = isFull(s, rec.params, col);
   if (a.cruise == null) {
     if (s.status !== "float" || s.t - rec.launchedAt < 30 * MIN) return;
-    a.cruise = Math.round(s.alt / 100) * 100;
+    a.cruise = clampCruise(Math.round(s.alt / 100) * 100, a.band);
   }
   const inDip = s.plan?.source === "auto" && (s.plan.dips ?? []).some((d) => d.start <= s.t && d.end >= s.t);
-  if (full && !inDip && Math.abs(s.vz) < 0.3) a.cruise = Math.round(s.alt / 100) * 100;
+  if (full && !inDip && Math.abs(s.vz) < 0.3) a.cruise = clampCruise(Math.round(s.alt / 100) * 100, a.band);
   const ap = autoPlan({
     from: s.t,
     to: horizonEnd,
@@ -204,6 +208,7 @@ function runAutonomy(rec: BalloonRecord, s: BalloonState, col: EnvColumn | null,
     lon: s.lon,
     perDay: soundingsPerDay(a, ballastPct(s)),
     floorAt: (t) => floorFor(rec, t),
+    band: a.band,
     keep: s.plan?.source === "auto" ? s.plan.dips : undefined,
   });
   s.plan = { points: ap.points, dips: ap.dips, band: AUTO_BAND, aggressive: false, source: "auto" };
@@ -271,7 +276,7 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     wx = wxAt(col, s.alt, radar);
     s.floor = rec.floorOverride?.length
       ? floorFor(rec, s.t)
-      : Math.max(floorFor(rec, s.t), safeFloor(col, s.ground, radar?.rate ?? 0));
+      : Math.max(floorFor(rec, s.t), bandFloor(safeFloor(col, s.ground, radar?.rate ?? 0), s.auto?.band));
     runAutonomy(rec, s, col, horizonEnd);
 
     const seconds = (chunkEnd - s.t) / 1000;
@@ -340,40 +345,67 @@ function inTransit(s: BalloonState) {
 const pp = (t: number, lat: number, lon: number, z: number): PathPoint => [t, +lat.toFixed(4), +lon.toFixed(4), Math.round(z)];
 
 /** Safe floor along a path, hourly, from the GFS column and terrain; smoothed with a ±1 h max. */
-async function floorAlong(path: PathPoint[], field: WindField, model: string): Promise<AltPoint[]> {
-  if (!path.length) return [];
+async function floorAlong(path: PathPoint[], field: WindField, model: string): Promise<{ floor: AltPoint[]; winds: WindProfile[] }> {
+  if (!path.length) return { floor: [], winds: [] };
   const pts: PathPoint[] = [];
   for (let t = path[0][0]; t <= path[path.length - 1][0]; t += H) {
     const i = path.findIndex((p) => p[0] >= t);
     pts.push(path[Math.max(0, i)]);
   }
   const ground = await terrainMany(pts.map((p) => ({ lat: p[1], lon: p[2] })));
-  const raw = pts.map((p, i) => safeFloor(field.column("pred", p[1], p[2], p[0], model), ground[i]));
-  return pts.map((p, i) => [p[0], Math.max(raw[i], raw[i - 1] ?? 0, raw[i + 1] ?? 0)] as AltPoint);
+  const cols = pts.map((p) => field.column("pred", p[1], p[2], p[0], model));
+  const raw = pts.map((_, i) => safeFloor(cols[i], ground[i]));
+  const floor = pts.map((p, i) => [p[0], Math.max(raw[i], raw[i - 1] ?? 0, raw[i + 1] ?? 0)] as AltPoint);
+  const r1 = (x: number) => Math.round(x * 10) / 10;
+  const winds: WindProfile[] = [];
+  pts.forEach((p, i) => {
+    const c = cols[i];
+    if (!c) return;
+    const u: number[] = [];
+    const v: number[] = [];
+    for (let z = 0; z <= WIND_TOP; z += WIND_DZ) {
+      const e = envAt(c, z);
+      u.push(r1(e.u));
+      v.push(r1(e.v));
+    }
+    winds.push({ t: p[0], lat: r1(p[1]), lon: r1(p[2]), u, v });
+  });
+  return { floor, winds };
 }
 
 /**
- * Suggested flights: cruise at each altitude with the autonomous sounding dips, flown kinematically
- * (plan-following at up to 1 m/s) through GFS winds. These are the paths the operator can pick from.
+ * Suggested flights: cruise at each altitude, flown kinematically (plan-following at up to 1 m/s) through
+ * GFS winds. Two sets: "dips" with the autonomous sounding dips (at least one a day unless soundings are
+ * switched off), and "fixed" holding the altitude. These are the paths the operator can pick from.
  */
 async function suggest(rec: BalloonRecord, field: WindField, end: number, model: string, opts: { minFetchedAt?: number }): Promise<Suggestion[]> {
   const s0 = rec.state;
   const start = s0.t;
-  const perDay = soundingsPerDay(s0.auto, ballastPct(s0));
-  const tracks = SUGGEST_ALTS.map((cruise) => {
-    const ap = autoPlan({ from: start, to: end, cruise, lon: s0.lon, perDay, floorAt: (t) => floorFor(rec, t) });
-    return {
-      cruise,
-      ap,
-      plan: { points: ap.points, band: AUTO_BAND, aggressive: false, source: "auto" as const },
-      z: s0.alt,
-      lat: s0.lat,
-      lon: s0.lon,
-      col: null as EnvColumn | null,
-      lastOut: start,
-      path: [pp(start, s0.lat, s0.lon, s0.alt)],
-    };
-  });
+  const band = s0.auto?.band ?? null;
+  const explicit = s0.auto?.soundings;
+  const perDay = explicit === 0 ? 0 : (Math.max(1, soundingsPerDay(s0.auto, ballastPct(s0))) as 1 | 2);
+  const alts = [...new Set(SUGGEST_ALTS.map((a) => clampCruise(a, band)))];
+  const sets: { kind: "dips" | "fixed"; perDay: 0 | 1 | 2 }[] = [
+    { kind: "dips", perDay },
+    { kind: "fixed", perDay: 0 },
+  ];
+  const tracks = sets.flatMap(({ kind, perDay: pd }) =>
+    alts.map((cruise) => {
+      const ap = autoPlan({ from: start, to: end, cruise, lon: s0.lon, perDay: pd, band, floorAt: (t) => floorFor(rec, t) });
+      return {
+        kind,
+        cruise,
+        ap,
+        plan: { points: ap.points, band: AUTO_BAND, aggressive: false, source: "auto" as const },
+        z: s0.alt,
+        lat: s0.lat,
+        lon: s0.lon,
+        col: null as EnvColumn | null,
+        lastOut: start,
+        path: [pp(start, s0.lat, s0.lon, s0.alt)],
+      };
+    }),
+  );
   const dt = 120;
   for (let t = start; t < end; t += dt * 1000) {
     if ((t - start) % (30 * MIN) === 0) await field.ensure(tracks.flatMap((x) => field.keysFor("pred", x.lat, x.lon)), t + 15 * MIN, opts);
@@ -398,7 +430,8 @@ async function suggest(rec: BalloonRecord, field: WindField, end: number, model:
     }
   }
   return tracks.map((x) => ({
-    id: `c${x.cruise / 1000}`,
+    id: `${x.kind === "dips" ? "d" : "f"}${x.cruise / 100}`,
+    kind: x.kind,
     cruise: x.cruise,
     soundings: x.ap.dips.filter((d) => d.synoptic > start && d.synoptic <= end).length,
     profile: x.ap.points.filter((p, i, a) => p[0] <= end || (i > 0 && a[i - 1][0] < end)),
@@ -453,7 +486,7 @@ async function predict(
     }
   }
 
-  const floor = await floorAlong(path, field, model);
+  const { floor, winds } = await floorAlong(path, field, model);
   const prev = rec.prediction;
   const stale = !prev?.suggestions || Date.now() - (prev.suggestionsAt ?? 0) > SUGGEST_EVERY_MS || prev.horizonH !== horizonH;
   let suggestions = prev?.suggestions ?? [];
@@ -466,7 +499,7 @@ async function predict(
       console.warn(`suggestions for ${rec.id}: ${(e as Error).message}`);
     }
   }
-  return { computedAt: Date.now(), model, modelRun: gfsRun, horizonH, path, floor, suggestions, suggestionsAt };
+  return { computedAt: Date.now(), model, modelRun: gfsRun, horizonH, path, floor, suggestions, suggestionsAt, winds };
 }
 
 /** Recompute GFS predictions in place; stops early (leaving older predictions) if the deadline passes. */
@@ -560,6 +593,7 @@ export interface LaunchInput {
   gas?: "He" | "H2";
   holdAltitude?: number; // m, optional hold engaged at launch
   soundings?: 0 | 1 | 2 | null; // autonomous soundings per day (null = by ballast)
+  profile?: "standard" | "strat"; // strat: big envelope, autonomous flight kept within 9–24 km
 }
 
 function num(x: unknown, lo: number, hi: number, def: number) {
@@ -573,14 +607,16 @@ export async function launch(input: LaunchInput) {
   const store = getStore();
   const lat = num(input.lat, -85, 85, NaN);
   const lon = num(input.lon, -180, 180, NaN);
+  const strat = input.profile === "strat";
+  const base = strat ? { ...DEFAULT_PARAMS, ...STRAT_PARAMS } : DEFAULT_PARAMS;
   const params: BalloonParams = {
-    ...DEFAULT_PARAMS,
+    ...base,
     gas: input.gas === "H2" ? "H2" : "He",
-    payloadMass: num(input.payloadMass, 0.2, 10, DEFAULT_PARAMS.payloadMass),
-    envelopeMass: num(input.envelopeMass, 0.5, 20, DEFAULT_PARAMS.envelopeMass),
-    vMax: num(input.vMax, 5, 500, DEFAULT_PARAMS.vMax),
+    payloadMass: num(input.payloadMass, 0.2, 10, base.payloadMass),
+    envelopeMass: num(input.envelopeMass, 0.5, 20, base.envelopeMass),
+    vMax: num(input.vMax, 5, 500, base.vMax),
   };
-  const ballast = num(input.ballast, 0, 20, 4);
+  const ballast = num(input.ballast, 0, 20, strat ? STRAT_BALLAST : 4);
   const freeLift = num(input.freeLift, 0.05, 1, 0.25);
 
   const now = Date.now();
@@ -601,6 +637,7 @@ export async function launch(input: LaunchInput) {
   const state = initialState({ t: now, lat, lon, ground, params, ballast, freeLift, groundT });
   if (input.holdAltitude) applyCommand(state, { type: "hold", altitude: num(input.holdAltitude, 1000, 30000, 15000) });
   if (input.soundings !== undefined && state.auto) state.auto.soundings = input.soundings;
+  if (strat && state.auto) state.auto.band = { ...STRAT_BAND };
 
   const rec: BalloonRecord = {
     id,
