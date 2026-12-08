@@ -24,8 +24,10 @@ function frame(g: PrecipGrid, t: number) {
 function sample(g: PrecipGrid, fi: number, lat: number, lon: number): number | null {
   const { lats, lons } = g;
   const step = lats.length > 1 ? lats[1] - lats[0] : 1;
-  const fy = (lat - lats[0]) / step;
-  const fx = (lon - lons[0]) / step;
+  // Clamp onto the grid so neighbouring tiles meet without a gap at the shared edge.
+  const fy = Math.min(lats.length - 1 - 1e-9, Math.max(0, (lat - lats[0]) / step));
+  const fx = Math.min(lons.length - 1 - 1e-9, Math.max(0, (lon - lons[0]) / step));
+  if ((lat - lats[0]) / step < -0.01 || (lon - lons[0]) / step < -0.01 || (lat - lats[0]) / step > lats.length - 0.99 || (lon - lons[0]) / step > lons.length - 0.99) return null;
   const i0 = Math.floor(fy);
   const j0 = Math.floor(fx);
   if (i0 < 0 || j0 < 0 || i0 >= lats.length - 1 || j0 >= lons.length - 1) return null;
@@ -105,3 +107,24 @@ export function renderPrecip(w: PrecipWindow, t: number): PrecipImage | null {
     validAt: g.times[Math.max(0, fi)],
   };
 }
+
+/** Tile centres (see lib/wx/precip snapCentre) covering a lat/lon box, nearest to (lat0, lon0) first. */
+export function tilesFor(s: number, w: number, n: number, e: number, lat0: number, lon0: number, max = 8) {
+  const out: { lat: number; lon: number }[] = [];
+  for (let la = -50; la <= 70; la += 20) {
+    if (la + 10 < s || la - 10 > n) continue;
+    for (let lo = Math.floor((w + 15) / 30) * 30; lo - 15 <= e; lo += 30) out.push({ lat: la, lon: lo });
+  }
+  out.sort((a, b) => Math.hypot(a.lat - lat0, a.lon - lon0) - Math.hypot(b.lat - lat0, b.lon - lon0));
+  return out.slice(0, max);
+}
+
+/** Colour legend for the overlay: [label, css colour]. */
+export const PRECIP_LEGEND: [string, string][] = [
+  ["0.1", "rgb(80,200,120)"],
+  ["1", "rgb(30,160,60)"],
+  ["2.5", "rgb(235,215,50)"],
+  ["5", "rgb(240,150,40)"],
+  ["7.6", "rgb(225,60,50)"],
+  ["16 mm/h", "rgb(210,60,210)"],
+];

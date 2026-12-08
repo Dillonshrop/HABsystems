@@ -2,16 +2,17 @@ import { getStore } from "../store";
 import { fetchPrecip, PRED_FORECAST_HOURS, RateLimited } from "../wind/openmeteo";
 
 /**
- * Model precipitation for the planner's time scrubber, on coarse windows around the balloon:
+ * Model precipitation for the planner's time scrubber, on fixed global tiles (20° × 30°, 1.5° spacing)
+ * so the map can draw every tile in view:
  * ECMWF IFS everywhere, plus HRRR over CONUS (the client uses HRRR where it has data for the hour and
  * ECMWF beyond HRRR's run length or outside the US). Windows are snapped to a fixed grid so every
  * client and instance shares them, and refreshed every 3 hours.
  */
 
-export const WIN_LAT = 12; // half-height, degrees
-export const WIN_LON = 18; // half-width, degrees
-export const WIN_STEP = 2; // degrees between points
-const REFRESH_MS = 3 * 3600_000;
+export const WIN_LAT = 10; // tile half-height, degrees
+export const WIN_LON = 15; // tile half-width, degrees
+export const WIN_STEP = 1.5; // degrees between points (15 × 21 = 315 points a tile)
+const REFRESH_MS = 4 * 3600_000;
 const CONUS = { s: 24, n: 50, w: -125, e: -67 }; // safely inside the HRRR domain
 
 export interface PrecipGrid {
@@ -35,9 +36,10 @@ export interface PrecipWindow {
 
 const mem = new Map<string, PrecipWindow>();
 
+/** Centre of the tile containing (lat, lon): latitudes -50, -30 … 70; longitudes every 30°. */
 export function snapCentre(lat: number, lon: number) {
-  const la = Math.max(-60, Math.min(60, Math.round(lat / 8) * 8));
-  const lo = Math.round(lon / 10) * 10;
+  const la = Math.max(-50, Math.min(70, -50 + 20 * Math.round((lat + 50) / 20)));
+  const lo = Math.round(lon / 30) * 30;
   return { lat: la, lon: lo, key: `${la}:${((lo % 360) + 540) % 360 - 180}` };
 }
 
@@ -76,8 +78,8 @@ export async function precipWindow(lat: number, lon: number): Promise<PrecipWind
 
   const lats: number[] = [];
   const lons: number[] = [];
-  for (let la = c.lat - WIN_LAT; la <= c.lat + WIN_LAT; la += WIN_STEP) if (Math.abs(la) <= 85) lats.push(la);
-  for (let lo = c.lon - WIN_LON; lo <= c.lon + WIN_LON; lo += WIN_STEP) lons.push(lo);
+  for (let la = c.lat - WIN_LAT; la <= c.lat + WIN_LAT + 1e-9; la += WIN_STEP) if (Math.abs(la) <= 85) lats.push(+la.toFixed(2));
+  for (let lo = c.lon - WIN_LON; lo <= c.lon + WIN_LON + 1e-9; lo += WIN_STEP) lons.push(+lo.toFixed(2));
   const inUS = (la: number, lo: number) => la >= CONUS.s && la <= CONUS.n && lo >= CONUS.w && lo <= CONUS.e;
   const next: PrecipWindow = { key: c.key, lat: c.lat, lon: c.lon, fetchedAt: Date.now(), ecmwf: w?.ecmwf ?? null, hrrr: w?.hrrr ?? null };
   try {

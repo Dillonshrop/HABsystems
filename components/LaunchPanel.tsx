@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { altUnit, fromUserAlt, type Units } from "@/lib/ui/format";
+import { altUnit, fmtAlt, fromUserAlt, type Units } from "@/lib/ui/format";
+import type { BalloonRecord } from "@/lib/store/types";
 import type { Site } from "./MenuDrawer";
 
 interface Props {
@@ -14,9 +15,16 @@ interface Props {
   reloadSites: () => Promise<void>;
   onClose: () => void;
   onLaunched: (id: string) => void;
+  preview: BalloonRecord | null;
+  onPreview: (rec: BalloonRecord | null) => void;
+  plannerOpen: boolean;
+  setPlannerOpen: (v: boolean) => void;
 }
 
-export default function LaunchPanel({ point, setPoint, token, setToken, units, sites, reloadSites, onClose, onLaunched }: Props) {
+export default function LaunchPanel({ point, setPoint, token, setToken, units, sites, reloadSites, onClose, onLaunched, preview, onPreview, plannerOpen, setPlannerOpen }: Props) {
+  const [launchAt, setLaunchAt] = useState(""); // datetime-local, UTC; empty = now
+  const [horizonH, setHorizonH] = useState("72");
+  const [predicting, setPredicting] = useState(false);
   const [site, setSite] = useState("");
   const [freeLift, setFreeLift] = useState("25");
   const [ballast, setBallast] = useState("4.0");
@@ -58,34 +66,68 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
     setSaved(`Saved ${j.name}`);
   }
 
-  async function go() {
-    setErr(null);
-    if (!point) return setErr("Pick a site or click the map first.");
+  /** The launch request body from the form, or an error message. */
+  function body(): Record<string, unknown> | string {
+    if (!point) return "Pick a site or click the map first.";
     const fl = Number(freeLift);
     const bl = Number(ballast);
     const pl = Number(payload);
-    if (!(fl >= 5 && fl <= 100)) return setErr("Free lift must be 5–100%.");
-    if (!(bl >= 0 && bl <= 20)) return setErr("Ballast must be 0–20 kg.");
-    if (!(pl >= 0.2 && pl <= 10)) return setErr("Payload must be 0.2–10 kg.");
+    if (!(fl >= 5 && fl <= 100)) return "Free lift must be 5–100%.";
+    if (!(bl >= 0 && bl <= 20)) return "Ballast must be 0–20 kg.";
+    if (!(pl >= 0.2 && pl <= 10)) return "Payload must be 0.2–10 kg.";
     const holdM = hold.trim() ? fromUserAlt(Number(hold), units) : undefined;
-    if (holdM !== undefined && !(holdM >= 1000 && holdM <= 30000)) return setErr("Hold altitude out of range.");
+    if (holdM !== undefined && !(holdM >= 1000 && holdM <= 30000)) return "Hold altitude out of range.";
+    return {
+      lat: point[0],
+      lon: point[1],
+      site: site || undefined,
+      freeLift: fl / 100,
+      ballast: bl,
+      payloadMass: pl,
+      gas,
+      holdAltitude: holdM,
+      soundings: soundings === "auto" ? null : Number(soundings),
+      profile,
+    };
+  }
+
+  async function predict() {
+    setErr(null);
+    const b = body();
+    if (typeof b === "string") return setErr(b);
+    const at = launchAt ? Date.parse(`${launchAt}:00Z`) : undefined;
+    if (at !== undefined && !(at >= Date.now() - 5 * 60_000 && at <= Date.now() + 72 * 3600_000)) return setErr("Launch time must be within the next 72 h (UTC).");
+    const h = Number(horizonH);
+    if (!(h >= 6 && h <= 120)) return setErr("Prediction length must be 6–120 h.");
+    setPredicting(true);
+    try {
+      const r = await fetch("/api/launch/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ops-token": token },
+        body: JSON.stringify({ ...b, launchAt: at, horizonH: h }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? `prediction failed (${r.status})`);
+      if (!j.prediction?.path?.length) throw new Error("No forecast winds yet for this site; try again in a minute.");
+      onPreview(j as BalloonRecord);
+      setPlannerOpen(true);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPredicting(false);
+    }
+  }
+
+  async function go() {
+    setErr(null);
+    const b = body();
+    if (typeof b === "string") return setErr(b);
     setBusy(true);
     try {
       const r = await fetch("/api/launch", {
         method: "POST",
         headers: { "content-type": "application/json", "x-ops-token": token },
-        body: JSON.stringify({
-          lat: point[0],
-          lon: point[1],
-          site: site || undefined,
-          freeLift: fl / 100,
-          ballast: bl,
-          payloadMass: pl,
-          gas,
-          holdAltitude: holdM,
-          soundings: soundings === "auto" ? null : Number(soundings),
-          profile,
-        }),
+        body: JSON.stringify(b),
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error ?? `launch failed (${r.status})`);
@@ -104,7 +146,7 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
         <button className="btn ghost" onClick={onClose} aria-label="Close">x</button>
       </div>
       <div className="k" style={{ margin: "4px 0 12px", textTransform: "none" }}>
-        Pick a saved site or click the map. The balloon is released now, flies on live model winds and takes over autonomously at float.
+        Pick a saved site or click the map. Predict first to see the GFS track and the trajectories you could take; LAUNCH NOW releases the balloon on live model winds and it takes over autonomously at float.
       </div>
 
       <div className="field" style={{ marginBottom: 8 }}>
@@ -183,15 +225,57 @@ export default function LaunchPanel({ point, setPoint, token, setToken, units, s
         <input className="in" placeholder={units === "imperial" ? "49000" : "15000"} value={hold} onChange={(e) => setHold(e.target.value)} />
       </div>
 
-      <div className="field" style={{ marginBottom: 12 }}>
+      <div className="sep" />
+      <div className="k" style={{ marginBottom: 6 }}>Pre-launch prediction</div>
+      <div className="grid2" style={{ marginBottom: 8 }}>
+        <div className="field">
+          <span className="k">Launch time (UTC, blank = now)</span>
+          <input className="in" type="datetime-local" value={launchAt} onChange={(e) => setLaunchAt(e.target.value)} />
+        </div>
+        <div className="field">
+          <span className="k">Predict for (h)</span>
+          <input className="in" value={horizonH} onChange={(e) => setHorizonH(e.target.value)} />
+        </div>
+      </div>
+      <button className="btn" style={{ width: "100%", marginBottom: 6 }} disabled={predicting} onClick={predict}>
+        {predicting ? "PREDICTING…" : preview ? "RE-RUN PREDICTION" : "PREDICT FLIGHT"}
+      </button>
+      {preview?.prediction && <PreviewSummary rec={preview} units={units} plannerOpen={plannerOpen} setPlannerOpen={setPlannerOpen} onClear={() => onPreview(null)} />}
+
+      <div className="field" style={{ margin: "12px 0" }}>
         <span className="k">Ops token</span>
         <input className="in" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Required in production" />
       </div>
 
       <button className="btn primary" style={{ width: "100%", padding: 9 }} disabled={busy} onClick={go}>
-        {busy ? "LAUNCHING…" : "LAUNCH"}
+        {busy ? "LAUNCHING…" : "LAUNCH NOW"}
       </button>
       {err && <div className="err">{err}</div>}
+    </div>
+  );
+}
+
+/** Key numbers from the pre-launch prediction. */
+function PreviewSummary({ rec, units, plannerOpen, setPlannerOpen, onClear }: { rec: BalloonRecord; units: Units; plannerOpen: boolean; setPlannerOpen: (v: boolean) => void; onClear: () => void }) {
+  const p = rec.prediction!;
+  const path = p.path;
+  const t0 = rec.state.t;
+  const top = path.reduce((m, q) => Math.max(m, q[3]), 0);
+  const floatAt = path.find((q, i) => i > 0 && q[3] > 0.95 * top);
+  const last = path[path.length - 1];
+  const dips = p.suggestions.filter((s) => (s.kind ?? "dips") === "dips").length;
+  return (
+    <div className="box" style={{ marginBottom: 6, lineHeight: 1.6 }}>
+      <div className="k" style={{ textTransform: "none" }}>
+        Launch {new Date(t0).toISOString().slice(5, 16).replace("T", " ")}Z · GFS · {p.horizonH} h
+      </div>
+      <div>Float ≈ {fmtAlt(top, units)}{floatAt ? ` after ${((floatAt[0] - t0) / 3600_000).toFixed(1)} h` : ""}</div>
+      <div>End {last[1].toFixed(1)}°, {last[2].toFixed(1)}° at {fmtAlt(last[3], units)}{rec.state.status === "landed" ? " (landed)" : ""}</div>
+      <div className="k" style={{ textTransform: "none" }}>{dips} suggested cruise altitudes, with sounding dips or fixed — in the planner and on the map (Suggestions on)</div>
+      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+        <button className="btn primary" onClick={() => setPlannerOpen(!plannerOpen)}>{plannerOpen ? "HIDE PLANNER" : "OPEN PLANNER"}</button>
+        <button className="btn ghost" onClick={onClear}>clear</button>
+      </div>
     </div>
   );
 }

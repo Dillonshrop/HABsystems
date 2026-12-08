@@ -401,6 +401,7 @@ async function suggest(rec: BalloonRecord, field: WindField, end: number, model:
         lat: s0.lat,
         lon: s0.lon,
         col: null as EnvColumn | null,
+        ascended: false,
         lastOut: start,
         path: [pp(start, s0.lat, s0.lon, s0.alt)],
       };
@@ -411,7 +412,10 @@ async function suggest(rec: BalloonRecord, field: WindField, end: number, model:
     if ((t - start) % (30 * MIN) === 0) await field.ensure(tracks.flatMap((x) => field.keysFor("pred", x.lat, x.lon)), t + 15 * MIN, opts);
     for (const x of tracks) {
       const target = planAlt(x.plan, t + dt * 500);
-      const zNext = x.z + Math.max(-dt, Math.min(dt, target - x.z));
+      // Initial ascent at a free-lift climb rate (~5 m/s), then plan-following at up to 1 m/s.
+      if (!x.ascended && (s0.status !== "ascending" || Math.abs(target - x.z) < 150)) x.ascended = true;
+      const maxDz = (x.ascended ? 1 : 5) * dt;
+      const zNext = x.z + Math.max(-maxDz, Math.min(maxDz, target - x.z));
       const zMid = 0.5 * (x.z + zNext);
       // Missing grid nodes (request budget) fall back to the last column this track had.
       const c1 = field.column("pred", x.lat, x.lon, t, model) ?? x.col;
@@ -423,7 +427,7 @@ async function suggest(rec: BalloonRecord, field: WindField, end: number, model:
       [x.lat, x.lon] = advect(x.lat, x.lon, e2.u, e2.v, dt);
       x.z = zNext;
       const tn = t + dt * 1000;
-      if (tn - x.lastOut >= 15 * MIN || tn >= end) {
+      if (tn - x.lastOut >= (x.ascended ? 15 * MIN : 4 * MIN) || tn >= end) {
         x.path.push(pp(tn, x.lat, x.lon, x.z));
         x.lastOut = tn;
       }
@@ -603,8 +607,8 @@ function num(x: unknown, lo: number, hi: number, def: number) {
   return n;
 }
 
-export async function launch(input: LaunchInput) {
-  const store = getStore();
+/** Vehicle, initial state and record for a launch at time `t` (shared by launch and the pre-launch preview). */
+async function buildLaunch(input: LaunchInput, id: string, t: number, kind: "truth" | "pred") {
   const lat = num(input.lat, -85, 85, NaN);
   const lon = num(input.lon, -180, 180, NaN);
   const strat = input.profile === "strat";
@@ -619,29 +623,24 @@ export async function launch(input: LaunchInput) {
   const ballast = num(input.ballast, 0, 20, strat ? STRAT_BALLAST : 4);
   const freeLift = num(input.freeLift, 0.05, 1, 0.25);
 
-  const now = Date.now();
   const ground = await terrain(lat, lon);
   const field = sharedField();
   try {
-    await field.ensure(field.keysFor("truth", lat, lon), now);
+    await field.ensure(field.keysFor(kind, lat, lon), t);
   } catch (e) {
     console.error("launch wind fetch failed:", (e as Error).message);
   }
-  const col = field.column("truth", lat, lon, now, "median");
+  const col = field.column(kind, lat, lon, t, kind === "truth" ? "median" : PREDICTION_MODEL.id);
   const groundT = col ? envAt(col, ground).T : standardAtmosphere(ground).T;
 
-  const nextId = ((await store.getMeta<number>("next_id")) ?? 1000) + 1;
-  await store.setMeta("next_id", nextId);
-  const id = `H-${nextId}`;
-
-  const state = initialState({ t: now, lat, lon, ground, params, ballast, freeLift, groundT });
+  const state = initialState({ t, lat, lon, ground, params, ballast, freeLift, groundT });
   if (input.holdAltitude) applyCommand(state, { type: "hold", altitude: num(input.holdAltitude, 1000, 30000, 15000) });
   if (input.soundings !== undefined && state.auto) state.auto.soundings = input.soundings;
   if (strat && state.auto) state.auto.band = { ...STRAT_BAND };
 
   const rec: BalloonRecord = {
     id,
-    launchedAt: now,
+    launchedAt: t,
     launchSite: { name: (input.site ?? "").slice(0, 60) || `${lat.toFixed(2)}, ${lon.toFixed(2)}`, lat, lon, elevation: ground },
     params,
     state,
@@ -649,13 +648,38 @@ export async function launch(input: LaunchInput) {
     lastPacket: null,
     prediction: null,
     soundings: [],
-    updatedAt: now,
+    updatedAt: Date.now(),
   };
-  rec.lastPacket = makePacket(rec, col, field.modelsAt(lat, lon), wxAt(col, ground));
+  rec.lastPacket = makePacket(rec, col, kind === "truth" ? field.modelsAt(lat, lon) : [PREDICTION_MODEL.id], wxAt(col, ground));
+  return { rec, field };
+}
+
+export async function launch(input: LaunchInput) {
+  const store = getStore();
+  const now = Date.now();
+  num(input.lat, -85, 85, NaN);
+  num(input.lon, -180, 180, NaN);
+  const nextId = ((await store.getMeta<number>("next_id")) ?? 1000) + 1;
+  await store.setMeta("next_id", nextId);
+  const { rec, field } = await buildLaunch(input, `H-${nextId}`, now, "truth");
   await store.saveBalloons([rec]);
-  await store.addTrack([{ balloonId: id, t: now, lat, lon, alt: ground, vz: 0, coarse: true }]);
+  await store.addTrack([{ balloonId: rec.id, t: now, lat: rec.state.lat, lon: rec.state.lon, alt: rec.state.ground, vz: 0, coarse: true }]);
   await repredict([rec], field, [], Infinity, true);
   await store.saveBalloons([rec]);
+  return rec;
+}
+
+/**
+ * Pre-launch prediction: the same vehicle and autonomy a launch would get, flown on GFS from `launchAt`
+ * (now to +72 h) over `horizonH`, with the suggested flights. Nothing is stored.
+ */
+export async function previewLaunch(input: LaunchInput & { launchAt?: number; horizonH?: number }) {
+  const now = Date.now();
+  const t = Math.round(num(input.launchAt, now - 5 * MIN, now + 72 * H, now) / MIN) * MIN;
+  const { rec, field } = await buildLaunch(input, "PREVIEW", Math.max(now, t), "pred");
+  rec.horizonH = Math.round(num(input.horizonH, 6, 120, DEFAULT_HORIZON_H));
+  const runs = (await getStore().getMeta<Record<string, number>>("model_runs")) ?? {};
+  rec.prediction = await predict(rec, field, [], runs[PREDICTION_MODEL.id] ?? null, true);
   return rec;
 }
 

@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
+import type { BalloonRecord } from "@/lib/store/types";
 import { ago, type Units } from "@/lib/ui/format";
 import MissionPanel from "./MissionPanel";
 import LaunchPanel from "./LaunchPanel";
@@ -37,6 +38,7 @@ export default function Ops() {
   const [scrubT, setScrubT] = useState<number | null>(null);
   const [modelPrecip, setModelPrecip] = useState(false);
   const [precipInfo, setPrecipInfo] = useState<string | null>(null);
+  const [preview, setPreview] = useState<BalloonRecord | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
   const [now, setNow] = useState(0); // set after mount to avoid a hydration mismatch
   const [err, setErr] = useState<string | null>(null);
@@ -133,13 +135,29 @@ export default function Ops() {
     setLaunching(true);
   };
   const panelOpen = launching || (selected && detail);
+  // Pre-launch prediction shown like a selected balloon (map, planner, scrubber) while in launch mode.
+  const previewDetail: BalloonDetail | null =
+    launching && preview
+      ? { ...preview, track: [[preview.state.t, preview.state.lat, preview.state.lon, preview.state.alt, 0]], commands: [], windColumn: [] }
+      : null;
+  const mapDetail = previewDetail ?? detail;
+  const mapSelected = previewDetail ? previewDetail.id : selected;
+  useEffect(() => {
+    if (!launching) setPreview(null);
+  }, [launching]);
+  useEffect(() => {
+    setPreview(null);
+  }, [launchPoint]);
+  useEffect(() => {
+    if (launching && !preview) setPlannerOpen(false);
+  }, [launching, preview]);
 
   return (
     <div className="app">
       <FleetMap
         fleet={fleet}
-        selected={selected}
-        detail={detail}
+        selected={mapSelected}
+        detail={mapDetail}
         onSelect={(id) => {
           setLaunching(false);
           setSelected(id);
@@ -157,7 +175,7 @@ export default function Ops() {
         mapStyle={mapStyle}
         radar={radar}
         clouds={clouds}
-        bottomInset={plannerOpen && detail ? 370 : 0}
+        bottomInset={plannerOpen && mapDetail ? 370 : 0}
         leftInset={panelOpen ? 340 : 0}
         suggestKind={suggestKind}
         scrubT={plannerOpen ? scrubT : null}
@@ -204,6 +222,14 @@ export default function Ops() {
               sites={sites}
               reloadSites={reloadSites}
               onClose={() => setLaunching(false)}
+              preview={preview}
+              onPreview={(r) => {
+                setScrubT(null);
+                setPreview(r);
+                if (r) setShowSpaghetti(true); // show the alternative trajectories with the prediction
+              }}
+              plannerOpen={plannerOpen}
+              setPlannerOpen={setPlannerOpen}
               onLaunched={async (id) => {
                 setLaunching(false);
                 setLaunchPoint(null);
@@ -232,9 +258,10 @@ export default function Ops() {
         </div>
       )}
 
-      {plannerOpen && detail && selected && (
+      {plannerOpen && mapDetail && mapSelected && (
         <PathPlanner
-          d={detail}
+          d={mapDetail}
+          preview={!!previewDetail}
           units={units}
           now={now}
           token={token}

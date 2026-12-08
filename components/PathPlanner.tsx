@@ -24,6 +24,7 @@ const Z_MAX = 25000;
 
 interface Props {
   d: BalloonDetail;
+  preview?: boolean; // pre-launch prediction: view, scrub and compare only
   units: Units;
   now: number;
   token: string;
@@ -74,7 +75,7 @@ export default function PathPlanner(p: Props) {
   const MT = 10;
   const MB = 22;
   const t0 = now - 24 * H;
-  const t1 = now + horizonH * H;
+  const t1 = Math.max(now, p.preview ? d.state.t : now) + horizonH * H;
   const x = (t: number) => ML + ((t - t0) / (t1 - t0)) * (W - ML - MR);
   const y = (z: number) => MT + (1 - Math.max(0, Math.min(Z_MAX, z)) / Z_MAX) * (HGT - MT - MB);
   const tOf = (px: number) => t0 + ((px - ML) / (W - ML - MR)) * (t1 - t0);
@@ -210,14 +211,14 @@ export default function PathPlanner(p: Props) {
   return (
     <div className="planner">
       <div className="planner-bar">
-        <span className="callsign" style={{ fontSize: 15 }}>PATH PLANNER · {d.id}</span>
+        <span className="callsign" style={{ fontSize: 15 }}>{p.preview ? "PRE-LAUNCH PREDICTION" : `PATH PLANNER · ${d.id}`}</span>
         <span className="k" style={{ textTransform: "none" }}>
           mode <b style={{ color: "var(--hi)" }}>{d.lastPacket?.mode ?? "—"}</b>
         </span>
-        <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
+        {!p.preview && <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
           Sim for
           <input className="in" style={{ width: 52 }} value={horizon} onChange={(e) => setHorizon(e.target.value)} onBlur={saveHorizon} onKeyDown={(e) => e.key === "Enter" && saveHorizon()} />h
-        </label>
+        </label>}
         <button className={`btn${p.showSpaghetti ? " primary" : ""}`} onClick={() => p.setShowSpaghetti(!p.showSpaghetti)}>
           SUGGESTIONS {p.showSpaghetti ? "ON" : "OFF"}
         </button>
@@ -231,7 +232,12 @@ export default function PathPlanner(p: Props) {
           MODEL PRECIP {p.modelPrecip ? "ON" : "OFF"}
         </button>
         <span style={{ flex: 1 }} />
-        {mode === "view" && (
+        {mode === "view" && p.preview && sel && (
+          <span className="k" style={{ textTransform: "none", color: "#7dff9a" }}>
+            {sel.kind === "fixed" ? `Tip: launch with a hold at ${fmtAlt(sel.cruise, units)} to fly this one` : "Dip paths follow autonomy after launch"}
+          </span>
+        )}
+        {mode === "view" && !p.preview && (
           <>
             <button className="btn" disabled={landed} onClick={() => startPlan()}>EDIT PLAN</button>
             <button className="btn" disabled={landed} onClick={() => startPlan([[now, Math.round(d.state.alt)]])}>NEW PATH</button>

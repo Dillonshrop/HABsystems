@@ -6,12 +6,11 @@ import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
 import type { PrecipWindow } from "@/lib/wx/precip";
 import { unwrap } from "@/lib/ui/format";
-import { renderPrecip } from "@/lib/ui/precip";
+import { renderPrecip, tilesFor } from "@/lib/ui/precip";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
 const YELLOW = "#e9d23b";
-const EOX = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/GoogleMapsCompatible";
 const GEO_IR = ["GOES-East_ABI_Band13_Clean_Infrared", "GOES-West_ABI_Band13_Clean_Infrared", "Himawari_AHI_Band13_Clean_Infrared"];
 
 /** Altitude → color for spaghetti trajectories (low = blue, high = magenta). */
@@ -72,7 +71,8 @@ export default function FleetMap(props: Props) {
   const radarLayer = useRef<L.TileLayer | null>(null);
   const cloudLayer = useRef<L.LayerGroup | null>(null);
   const scrubLayer = useRef<L.LayerGroup | null>(null);
-  const precipLayer = useRef<L.ImageOverlay | null>(null);
+  const precipLayers = useRef(new Map<string, L.ImageOverlay>());
+  const [viewTick, setViewTick] = useState(0);
   const precipCache = useRef(new Map<string, { at: number; w: PrecipWindow | null; loading: boolean }>());
   const [precipTick, setPrecipTick] = useState(0);
   const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion });
@@ -98,6 +98,7 @@ export default function FleetMap(props: Props) {
       if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
       else cb.current.onDeselect();
     });
+    m.on("moveend", () => setViewTick((n) => n + 1));
     map.current = m;
     return () => {
       m.remove();
@@ -109,8 +110,8 @@ export default function FleetMap(props: Props) {
     if (el.current) el.current.style.cursor = launchMode ? "crosshair" : "";
   }, [launchMode]);
 
-  // Basemap: Esri dark gray canvas (navy-tinted), or EOX Sentinel-2 cloudless imagery with Esri's
-  // minimal light labels (cleaner than a full boundaries-and-places overlay).
+  // Basemap: Esri dark gray canvas (navy-tinted), or Esri World Imagery with the dark-gray canvas's
+  // reference labels: soft place names and faint country lines, no bright borders or county lines.
   useEffect(() => {
     const g = baseLayer.current;
     if (!g) return;
@@ -124,11 +125,10 @@ export default function FleetMap(props: Props) {
       }).addTo(g);
       L.tileLayer(`${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, { pane: "labels", maxZoom: 16 }).addTo(g);
     } else {
-      L.tileLayer(`${EOX}/{z}/{y}/{x}.jpg`, {
+      L.tileLayer(`${ESRI}/World_Imagery/MapServer/tile/{z}/{y}/{x}`, {
         pane: "base",
-        maxNativeZoom: 14,
         maxZoom: 18,
-        attribution: 'Sentinel-2 cloudless 2024 by <a href="https://s2maps.eu">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2024)',
+        attribution: "Esri, Maxar, Earthstar Geographics, USDA, USGS, AeroGRID, IGN, GIS user community",
       }).addTo(g);
       // Light, sparse labels (no boundary clutter) from Esri's dark gray canvas reference layer.
       L.tileLayer(`${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, { pane: "labels", maxZoom: 16, attribution: "Labels © Esri" }).addTo(g);
@@ -358,16 +358,18 @@ export default function FleetMap(props: Props) {
     }
   }, [detail, selected, props.scrubT, showSpaghetti, selectedSuggestion, props.suggestKind]);
 
-  // Model precipitation at scrubT, around the balloon's forecast position then.
+  // Model precipitation at scrubT across the map: every precipitation tile in view (up to 8, nearest the
+  // balloon's forecast position first), so precipitation can be compared with where the balloon will be.
   useEffect(() => {
     const m = map.current;
-    const clear = () => {
-      precipLayer.current?.remove();
-      precipLayer.current = null;
+    const layers = precipLayers.current;
+    const clearAll = () => {
+      for (const l of layers.values()) l.remove();
+      layers.clear();
     };
     const { scrubT, modelPrecip, onPrecipInfo } = props;
     if (!m || !modelPrecip || !detail || detail.id !== selected) {
-      clear();
+      clearAll();
       onPrecipInfo?.(null);
       return;
     }
@@ -376,36 +378,63 @@ export default function FleetMap(props: Props) {
     const ll = unwrap(fp.map((p) => [p[1], p[2]] as [number, number]));
     const up = fp.map((p, i) => [p[0], ll[i][0], ll[i][1], p[3]] as PathPoint);
     const q = pathAt(up, t) ?? up[0] ?? [t, detail.state.lat, detail.state.lon, 0];
-    const lon = q[2] + displayShift(up);
-    const cLat = Math.max(-60, Math.min(60, Math.round(q[1] / 8) * 8));
-    const cLon = Math.round(lon / 10) * 10;
-    const key = `${cLat}:${cLon}`;
+    const b = m.getBounds();
+    const tiles = tilesFor(b.getSouth(), b.getWest(), b.getNorth(), b.getEast(), q[1], q[2] + displayShift(up));
     const cache = precipCache.current;
-    const hit = cache.get(key);
-    const stale = !hit || (!hit.loading && (hit.w?.pending ? Date.now() - hit.at > 60_000 : Date.now() - hit.at > 30 * 60_000));
-    if (stale) {
-      cache.set(key, { at: Date.now(), w: hit?.w ?? null, loading: true });
-      fetch(`/api/wx/precip?lat=${cLat}&lon=${cLon}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((w: PrecipWindow | null) => cache.set(key, { at: Date.now(), w, loading: false }))
-        .catch(() => cache.set(key, { at: Date.now(), w: null, loading: false }))
-        .finally(() => setPrecipTick((n) => n + 1));
+    // Fetch one missing/stale tile at a time (the server spends a shared request budget).
+    const inflight = [...cache.values()].some((c) => c.loading);
+    const want = new Set<string>();
+    const sources = new Set<string>();
+    let validAt = 0;
+    let waiting = 0;
+    let fetchedOne = inflight;
+    for (const tl of tiles) {
+      const key = `${tl.lat}:${tl.lon}`;
+      want.add(key);
+      const hit = cache.get(key);
+      const stale = !hit || (!hit.loading && (hit.w?.pending ? Date.now() - hit.at > 60_000 : Date.now() - hit.at > 30 * 60_000));
+      if (stale && !fetchedOne) {
+        fetchedOne = true;
+        cache.set(key, { at: Date.now(), w: hit?.w ?? null, loading: true });
+        fetch(`/api/wx/precip?lat=${tl.lat}&lon=${tl.lon}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((w: PrecipWindow | null) => cache.set(key, { at: Date.now(), w, loading: false }))
+          .catch(() => cache.set(key, { at: Date.now(), w: null, loading: false }))
+          .finally(() => setPrecipTick((n) => n + 1));
+      }
+      const w = cache.get(key)?.w;
+      if (!w || w.pending) waiting++;
+      const img = w ? renderPrecip(w, t) : null;
+      const old = layers.get(key);
+      if (!img) {
+        old?.remove();
+        layers.delete(key);
+        continue;
+      }
+      img.source.split(" + ").forEach((x) => sources.add(x));
+      validAt = img.validAt;
+      if (old) {
+        old.setUrl(img.url);
+        old.setBounds(L.latLngBounds(img.bounds));
+      } else {
+        layers.set(key, L.imageOverlay(img.url, img.bounds, { pane: "wx", opacity: 0.8, interactive: false, attribution: "Model precip: ECMWF, NOAA HRRR via Open-Meteo" }).addTo(m));
+      }
     }
-    const w = cache.get(key)?.w;
-    const img = w ? renderPrecip(w, t) : null;
-    if (!img) {
-      clear();
-      onPrecipInfo?.(cache.get(key)?.loading ? "loading model precipitation…" : w?.pending ? "model precipitation: waiting for request budget" : "no model precipitation for this time");
-      return;
+    for (const [k, l] of layers) {
+      if (!want.has(k)) {
+        l.remove();
+        layers.delete(k);
+      }
     }
-    if (precipLayer.current) {
-      precipLayer.current.setUrl(img.url);
-      precipLayer.current.setBounds(L.latLngBounds(img.bounds));
-    } else {
-      precipLayer.current = L.imageOverlay(img.url, img.bounds, { pane: "wx", opacity: 0.8, interactive: false, attribution: "Model precip: ECMWF, NOAA HRRR via Open-Meteo" }).addTo(m);
+    const when = validAt ? ` · valid ${new Date(validAt).toISOString().slice(5, 13).replace("T", " ")}Z` : "";
+    const src = sources.size ? `${[...sources].join(" + ")} precip${when}` : "model precipitation";
+    onPrecipInfo?.(`${src}${waiting ? ` · loading ${waiting} of ${tiles.length} areas` : ""}`);
+    // Pending tiles (request budget) are retried on a timer.
+    if (waiting && !fetchedOne) {
+      const id = setTimeout(() => setPrecipTick((n) => n + 1), 15_000);
+      return () => clearTimeout(id);
     }
-    onPrecipInfo?.(`${img.source} precip · valid ${new Date(img.validAt).toISOString().slice(5, 13).replace("T", " ")}Z${w?.pending ? " (HRRR pending)" : ""}`);
-  }, [detail, selected, props.scrubT, props.modelPrecip, precipTick]);
+  }, [detail, selected, props.scrubT, props.modelPrecip, precipTick, viewTick]);
 
   // Launch point marker.
   useEffect(() => {
