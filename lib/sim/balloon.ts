@@ -53,15 +53,20 @@ export const DEFAULT_PARAMS: BalloonParams = {
 };
 
 /**
- * Traditional radiosonde: Kaymont 2000 g latex balloon (burst diameter 10.5 m ≈ 606 m³) carrying a
- * Vaisala RS41-SGP (≈84 g with batteries) on its unwinder (≈31 g, ~50 m of line). No parachute, no
+ * Traditional radiosonde: Kaymont 600 g latex balloon (burst diameter 6.02 m ≈ 114 m³) carrying a
+ * Vaisala RS41-SGP (84 g with batteries) on its unwinder (≈31 g, ~50 m of line). No parachute, no
  * ballast, no valve. After burst the shredded latex and sonde fall together (drag area ≈0.1 m²).
  */
+export const RS41_MASS = 0.084; // kg, RS41-SGP with batteries
+export const UNWINDER_MASS = 0.031; // kg
+export const KAYMONT_600_BURST_D = 6.02; // m
+/** Neck lift: what the balloon lifts besides itself (sonde + unwinder + free lift). 810 g by default. */
+export const RADIOSONDE_NECK_LIFT = 0.81;
 export const RADIOSONDE_PARAMS: BalloonParams = {
   gas: "He",
-  envelopeMass: 2.0,
-  payloadMass: 0.115,
-  vMax: (4 / 3) * Math.PI * Math.pow(10.5 / 2, 3),
+  envelopeMass: 0.6,
+  payloadMass: RS41_MASS + UNWINDER_MASS,
+  vMax: (4 / 3) * Math.PI * Math.pow(KAYMONT_600_BURST_D / 2, 3),
   cd: 0.3,
   valveArea: 0,
   valveCd: 0,

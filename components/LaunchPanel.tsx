@@ -52,7 +52,7 @@ export default function LaunchPanel(props: Props) {
   const pickProfile = (v: "standard" | "strat" | "radiosonde") => {
     setProfile(v);
     setBallast(v === "strat" ? "5.0" : v === "radiosonde" ? "0" : "4.0");
-    setFreeLift(v === "radiosonde" ? "60" : "25");
+    setFreeLift(v === "radiosonde" ? "810" : "25"); // radiosonde: neck lift in grams
   };
   const [saveName, setSaveName] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
@@ -92,7 +92,8 @@ export default function LaunchPanel(props: Props) {
     const fl = Number(freeLift);
     const bl = Number(ballast);
     const pl = Number(payload);
-    if (!(fl >= 5 && fl <= (sonde ? 200 : 100))) return `Free lift must be 5–${sonde ? 200 : 100}%.`;
+    if (sonde && !(fl >= 300 && fl <= 2500)) return "Neck lift must be 300–2,500 g.";
+    if (!sonde && !(fl >= 5 && fl <= 100)) return "Free lift must be 5–100%.";
     if (!sonde && !(bl >= 0 && bl <= 20)) return "Ballast must be 0–20 kg.";
     if (!sonde && !(pl >= 0.2 && pl <= 10)) return "Payload must be 0.2–10 kg.";
     const holdM = hold.trim() ? fromUserAlt(Number(hold), units) : undefined;
@@ -100,7 +101,8 @@ export default function LaunchPanel(props: Props) {
       lat: point[0],
       lon: point[1],
       site: site || undefined,
-      freeLift: fl / 100,
+      // Radiosonde: neck lift (g) → free lift as a fraction of balloon 600 g + RS41 84 g + unwinder 31 g.
+      freeLift: sonde ? (fl / 1000 - 0.115) / 0.715 : fl / 100,
       ballast: bl,
       payloadMass: pl,
       gas,
@@ -211,19 +213,19 @@ export default function LaunchPanel(props: Props) {
         <select className="in" value={profile} onChange={(e) => pickProfile(e.target.value as typeof profile)}>
           <option value="standard">Standard · 50 m³ envelope, floats ~16 km, soundings down toward the safe floor</option>
           <option value="strat">Stratospheric · 130 m³ envelope, autonomous flight kept within 9–24 km</option>
-          <option value="radiosonde">Traditional radiosonde · Kaymont 2000 g latex + Vaisala RS41-SGP, no control</option>
+          <option value="radiosonde">Traditional radiosonde · Kaymont 600 g latex + Vaisala RS41-SGP, no control</option>
         </select>
       </div>
       <div className="k" style={{ marginBottom: 6, textTransform: "none" }}>
         {sonde
-          ? "Vehicle · Kaymont 2000 g latex balloon (bursts at 10.5 m diameter, ~606 m³) · RS41-SGP sonde 84 g on a 31 g unwinder with 50 m of line. No ballast, no valve, no parachute: it climbs until the balloon bursts (~33–39 km), then falls fast with the shredded latex."
+          ? "Vehicle · Kaymont 600 g latex balloon (bursts at 6.02 m diameter, ~114 m³) · RS41-SGP sonde 84 g on a 31 g unwinder with 50 m of line. No ballast, no valve, no parachute: it climbs until the balloon bursts, then falls fast with the shredded latex. Telemetry every second."
           : profile === "strat"
           ? "Vehicle · 130 m³ envelope (4.0 kg), floats ~20–22 km. Sounding dips stay above 11.5 km; cruise stays below 22.5 km."
           : "Vehicle · 50 m³ envelope with 5% pressure margin (2.2 kg)"}
       </div>
       <div className="grid2" style={{ marginBottom: 8 }}>
         <div className="field">
-          <span className="k">Free lift %</span>
+          <span className="k">{sonde ? "Neck lift g" : "Free lift %"}</span>
           <input className="in" value={freeLift} onChange={(e) => setFreeLift(e.target.value)} />
         </div>
         {!sonde && <div className="field">
@@ -244,7 +246,7 @@ export default function LaunchPanel(props: Props) {
       </div>
       {sonde && (
         <div className="k" style={{ marginBottom: 8, textTransform: "none" }}>
-          Free lift {Math.round(((Number(freeLift) || 0) / 100) * 2115)} g on a 2,115 g system (balloon + sonde + unwinder) · 60% ≈ 5 m/s
+          Neck lift {Math.round(Number(freeLift) || 0)} g − sonde 84 g − unwinder 31 g = free lift {Math.round((Number(freeLift) || 0) - 115)} g
         </div>
       )}
       {!sonde && <div className="field" style={{ marginBottom: 8 }}>

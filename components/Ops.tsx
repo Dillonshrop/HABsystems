@@ -1,10 +1,11 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { BalloonRecord, PathPoint } from "@/lib/store/types";
 import { indexAreas, type Area, type Indexed } from "@/lib/ui/airspace";
+import { liveDetail, liveFleet } from "@/lib/ui/live";
 import { ago, type Units } from "@/lib/ui/format";
 import MissionPanel from "./MissionPanel";
 import LaunchPanel from "./LaunchPanel";
@@ -21,9 +22,9 @@ const PACKET_LAG_MS = 6_000;
 const msToNextPacket = () => 60_000 - ((Date.now() - PACKET_LAG_MS) % 60_000);
 
 export default function Ops() {
-  const [fleet, setFleet] = useState<FleetResponse | null>(null);
+  const [fleetRaw, setFleet] = useState<FleetResponse | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [detail, setDetail] = useState<BalloonDetail | null>(null);
+  const [detailRaw, setDetail] = useState<BalloonDetail | null>(null);
   const [launching, setLaunching] = useState(false);
   const [launchPoint, setLaunchPoint] = useState<[number, number] | null>(null);
   const [units, setUnits] = useState<Units>("imperial");
@@ -50,6 +51,9 @@ export default function Ops() {
   const [airspace, setAirspace] = useState<Indexed[] | null>(null);
   const [previewPath, setPreviewPath] = useState<PathPoint[] | null>(null);
   const [now, setNow] = useState(0); // set after mount to avoid a hydration mismatch
+  // Radiosondes: show the 1 s frame for the current second (identity kept for everything else).
+  const fleet = useMemo(() => liveFleet(fleetRaw, now), [fleetRaw, now]);
+  const detail = useMemo(() => liveDetail(detailRaw, now), [detailRaw, now]);
   const [err, setErr] = useState<string | null>(null);
 
   // The command code is checked with the server; a correct one is kept on this device for future

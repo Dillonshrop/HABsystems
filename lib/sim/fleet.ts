@@ -2,6 +2,7 @@ import { standardAtmosphere, envAt, type EnvColumn } from "./atmosphere";
 import {
   applyCommand,
   DEFAULT_PARAMS,
+  RADIOSONDE_NECK_LIFT,
   RADIOSONDE_PARAMS,
   derived,
   initialState,
@@ -17,6 +18,8 @@ import { GAS, R_EARTH } from "./constants";
 import { solarElevation } from "./solar";
 import {
   getStore,
+  FRAME_STATUS,
+  type Frame,
   WIND_DZ,
   WIND_TOP,
   type WindProfile,
@@ -36,12 +39,17 @@ import { fetchElevation, fetchElevations, fetchModelRuns, fetchNodes } from "../
 import { safeFloor, wxAt, type Wx } from "../wx/hazards";
 import { dbzToRate, radarDbz } from "../wx/radar";
 
-/** Default free lift for the radiosonde (fraction of balloon + sonde mass): ~5 m/s ascent. */
-export const RADIOSONDE_FREE_LIFT = 0.6;
+/** Free lift (fraction of balloon + sonde + unwinder) for a given neck lift in kg. */
+export const sondeFreeLift = (neckKg: number) =>
+  (neckKg - RADIOSONDE_PARAMS.payloadMass) / (RADIOSONDE_PARAMS.envelopeMass + RADIOSONDE_PARAMS.payloadMass);
+/** Default: 810 g neck lift. */
+export const RADIOSONDE_FREE_LIFT = sondeFreeLift(RADIOSONDE_NECK_LIFT);
 const MIN = 60_000;
 const H = 3600_000;
 const DT = 1; // s, truth integration step
 const MAX_CATCHUP_MS = 6 * H;
+/** Radiosondes are simulated this far ahead of the clock, so 1 s frames are always on hand to reveal. */
+export const RADIOSONDE_LEAD = 2 * MIN;
 export const DEFAULT_HORIZON_H = 72;
 const LANDED_RETENTION_MS = 10 * 86400_000;
 const SUGGEST_ALTS = [9000, 10000, 11000, 12000, 13000, 14000, 15000, 16000, 17000, 18000, 19000, 20000, 21000, 22000];
@@ -292,6 +300,9 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
   let blend: string[] = [];
   let wx: Wx | null = null;
   const horizonEnd = target + (rec.horizonH ?? DEFAULT_HORIZON_H) * H;
+  const sonde = !!rec.params.latex;
+  // Keep frames still ahead of (or just behind) the clock from earlier ticks, then add this run's.
+  const frames: Frame[] = sonde ? (rec.lastPacket?.frames ?? []).filter((f) => f[0] > target - RADIOSONDE_LEAD - 2 * MIN && f[0] <= s.t) : [];
   while (s.t < target && Date.now() < deadline) {
     const chunkEnd = Math.min(target, Math.floor(s.t / MIN) * MIN + MIN);
     try {
@@ -325,6 +336,13 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     for (let i = 0; i < n; i++) {
       step(s, rec.params, col, seconds / n, w);
       recordSounding(rec, col, s.t);
+      if (sonde) {
+        const d = derived(s, rec.params, col);
+        const t = Math.round(s.t / 1000) * 1000;
+        const r = (x: number, k: number) => Math.round(x * k) / k;
+        frames.push([t, r(s.lat, 1e5), r(s.lon, 1e5), r(s.alt, 10), r(s.vz, 100), r(d.T, 100), Math.round(d.P * 10) / 10, r(d.u, 10), r(d.v, 10), r(d.volume, 100), r(s.gasT, 100), FRAME_STATUS.indexOf(s.status)]);
+        if (t % MIN !== 0) track.push({ balloonId: rec.id, t, lat: s.lat, lon: s.lon, alt: s.alt, vz: s.vz, coarse: false });
+      }
     }
     s.t = chunkEnd;
     updatePower(rec, seconds);
@@ -337,11 +355,12 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
         lon: s.lon,
         alt: s.alt,
         vz: s.vz,
-        coarse: (s.t / MIN) % 10 === 0,
+        coarse: sonde || (s.t / MIN) % 10 === 0,
       });
     }
   }
   rec.lastPacket = makePacket(rec, col, blend, wx);
+  if (sonde) rec.lastPacket.frames = frames;
   rec.updatedAt = Date.now();
   return track;
 }
@@ -353,11 +372,12 @@ export async function tick(now = Date.now()) {
   try {
     const deadline = Date.now() + 40_000;
     const target = Math.floor(now / MIN) * MIN;
-    const balloons = (await store.getBalloons({ active: true })).filter((b) => b.state.t < target);
+    const goal = (b: BalloonRecord) => (b.params.latex ? target + RADIOSONDE_LEAD : target);
+    const balloons = (await store.getBalloons({ active: true })).filter((b) => b.state.t < goal(b));
     const cmds = await store.getQueuedCommands(balloons.map((b) => b.id));
     const field = sharedField();
     const track: TrackPoint[] = [];
-    for (const b of balloons) track.push(...(await advanceBalloon(b, target, field, cmds, deadline)));
+    for (const b of balloons) track.push(...(await advanceBalloon(b, goal(b), field, cmds, deadline)));
     // Fresh GFS forecast from every new packet, so the predicted track moves with the balloon.
     const predicted = await repredict(balloons, field, cmds, deadline + 10_000);
     await store.saveBalloons(balloons);
@@ -525,7 +545,8 @@ async function predict(
       w = stepWx(wxAt(col, s.alt));
       if (!s.plan || s.plan.source === "auto") runAutonomy(rec, s, col, end + 12 * H);
     }
-    step(s, rec.params, col, vertical ? 5 : 10, w);
+    // Light latex trains fall fast with stiff drag: 1 s steps keep the integration stable (flights are short).
+    step(s, rec.params, col, rec.params.latex ? 1 : vertical ? 5 : 10, w);
     if (s.t - lastOut >= (vertical ? MIN : 10 * MIN) || (s.status as string) === "landed") {
       path.push(pp(s.t, s.lat, s.lon, s.alt));
       lastOut = s.t;
@@ -639,7 +660,7 @@ export interface LaunchInput {
   gas?: "He" | "H2";
   holdAltitude?: number; // m, optional hold engaged at launch
   soundings?: 0 | 1 | 2 | null; // autonomous soundings per day (null = by ballast)
-  profile?: "standard" | "strat" | "radiosonde"; // strat: big envelope kept within 9–24 km; radiosonde: Kaymont 2000 + RS41-SGP
+  profile?: "standard" | "strat" | "radiosonde"; // strat: big envelope kept within 9–24 km; radiosonde: Kaymont 600 + RS41-SGP
 }
 
 function num(x: unknown, lo: number, hi: number, def: number) {
@@ -913,6 +934,7 @@ export async function fleetView() {
   const tracks = await store.getCoarseTracks(balloons.map((b) => b.id), since);
   const byId = new Map<string, [number, number][]>();
   for (const p of tracks) {
+    if (p.t > now) continue; // radiosondes run ahead of the clock
     if (!byId.has(p.balloonId)) byId.set(p.balloonId, []);
     byId.get(p.balloonId)!.push([+p.lat.toFixed(3), +p.lon.toFixed(3)]);
   }
@@ -923,7 +945,7 @@ export async function fleetView() {
     modelRuns: await store.getMeta<Record<string, number>>("model_runs"),
     balloons: balloons.map((b) => {
       const tr = byId.get(b.id) ?? [];
-      tr.push([+b.state.lat.toFixed(3), +b.state.lon.toFixed(3)]);
+      if (b.state.t <= now) tr.push([+b.state.lat.toFixed(3), +b.state.lon.toFixed(3)]);
       return {
         id: b.id,
         status: b.state.status,
@@ -936,6 +958,7 @@ export async function fleetView() {
         packetAt: b.lastPacket?.t ?? null,
         landedAt: b.state.landedAt ?? (b.state.status === "landed" ? (b.lastPacket?.t ?? b.updatedAt) : null),
         track: tr,
+        frames: b.lastPacket?.frames?.map((f) => [f[0], f[1], f[2], f[3], f[4]] as [number, number, number, number, number]),
       };
     }),
   };

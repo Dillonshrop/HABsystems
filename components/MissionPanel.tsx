@@ -231,7 +231,7 @@ function Mission({ d, units, now }: { d: BalloonDetail; units: Units; now: numbe
             <div className="tile">
               <span className="k">Balloon</span>
               <span className="val">{burst ? "burst" : `${diam.toFixed(1)} m`}</span>
-              <span className="k" style={{ textTransform: "none" }}>bursts at 10.5 m</span>
+              <span className="k" style={{ textTransform: "none" }}>bursts at 6.0 m</span>
             </div>
             <div className="tile">
               <span className="k">{burst ? "Burst alt" : "Peak"}</span>

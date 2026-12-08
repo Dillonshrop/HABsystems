@@ -12,6 +12,7 @@ export interface FleetBalloon {
   packetAt: number | null;
   landedAt: number | null;
   track: [number, number][];
+  frames?: [number, number, number, number, number][]; // radiosondes: t, lat, lon, alt, vz each second
 }
 
 export interface FleetResponse {

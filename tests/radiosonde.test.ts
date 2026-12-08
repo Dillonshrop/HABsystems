@@ -20,15 +20,15 @@ function flySonde(freeLift = RADIOSONDE_FREE_LIFT) {
   return { s, ascent5k, descentLow, maxAlt, minutes: sec / 60 };
 }
 
-describe("traditional radiosonde (Kaymont 2000 + RS41-SGP)", () => {
+describe("traditional radiosonde (Kaymont 600 + RS41-SGP)", () => {
   it("climbs ~5 m/s, bursts in the mid 30s km, and falls fast without a parachute", () => {
     const r = flySonde();
     console.log(r.ascent5k.toFixed(2), Math.round(r.s.burstAlt ?? 0), r.descentLow.toFixed(1), r.minutes.toFixed(0));
     expect(r.ascent5k).toBeGreaterThan(4);
     expect(r.ascent5k).toBeLessThan(6.5);
-    expect(r.s.burstAlt).toBeGreaterThan(30000);
-    expect(r.s.burstAlt).toBeLessThan(40000);
-    expect(r.descentLow).toBeLessThan(-12);
+    expect(r.s.burstAlt).toBeGreaterThan(22000);
+    expect(r.s.burstAlt).toBeLessThan(36000);
+    expect(r.descentLow).toBeLessThan(-9);
     expect(r.s.status).toBe("landed");
     expect(r.s.ballastDropped).toBe(0);
   });

@@ -1,6 +1,10 @@
 import type { BalloonParams, BalloonState, Command, FlightStatus } from "../sim/balloon";
 import type { WindNode } from "../wind/types";
 
+/** One radiosonde telemetry frame (1 s): t, lat, lon, alt, vz, T (K), P (Pa), wind u, v, volume m³, gas T (K), status code. */
+export type Frame = [number, number, number, number, number, number, number, number, number, number, number, number];
+export const FRAME_STATUS = ["ascending", "float", "descending", "landed", "terminated"] as const;
+
 export interface Packet {
   t: number;
   lat: number;
@@ -41,6 +45,11 @@ export interface Packet {
   floor?: number; // m, safe floor in use
   mode?: "auto" | "suggested" | "plan" | "maneuver" | "hold" | "free" | "terminated" | "landed";
   nextSounding?: number | null; // ms, synoptic time of the next planned dip
+  /**
+   * Radiosondes: 1 s telemetry. The sim runs a sonde up to RADIOSONDE_LEAD ahead of the clock (it takes no
+   * commands), and viewers reveal each frame when its second arrives.
+   */
+  frames?: Frame[];
 }
 
 export interface Power {
