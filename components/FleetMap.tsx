@@ -9,7 +9,7 @@ import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/l
 import { activeAt, areaColor, type Indexed } from "@/lib/ui/airspace";
 import { trackAt } from "@/lib/ui/live";
 import { multiAt, multiColor } from "./MultiPlanner";
-import { FT, WindSlice, type WindGrid } from "@/lib/ui/wind";
+import { FT, windCovers, WindSlice, type WindGrid } from "@/lib/ui/wind";
 import { WindCanvasLayer } from "@/lib/ui/windLayer";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
@@ -142,7 +142,15 @@ export default function FleetMap(props: Props) {
   const windLayer = useRef<WindCanvasLayer | null>(null);
   const [windGrid, setWindGrid] = useState<WindGrid | null>(null);
   const windOn = !!props.wind;
-  const windT = props.wind ? Math.round(props.wind.t / 600_000) * 600_000 : 0;
+  // The scrub bar's time, to 5 min: the slice is interpolated between the grid's hourly columns, so
+  // scrubbing (and play) redraws at once; a new window is fetched only when the time leaves this one.
+  const windT = props.wind ? Math.round(props.wind.t / 300_000) * 300_000 : 0;
+  const windTRef = useRef(windT);
+  windTRef.current = windT;
+  const windGridRef = useRef<WindGrid | null>(null);
+  windGridRef.current = windGrid;
+  const windLoad = useRef<((force?: boolean) => void) | null>(null);
+  const windAsked = useRef(0); // time of the last window requested
   const windInfo = useRef(props.onWindInfo);
   windInfo.current = props.onWindInfo;
   useEffect(() => {
@@ -162,14 +170,15 @@ export default function FleetMap(props: Props) {
     const load = async (force = false) => {
       const view = m.getBounds();
       const pad = view.pad(0.3);
-      if (!force && box && box.contains(view) && stepFor(pad) >= step) return;
+      if (!force && box && box.contains(view) && stepFor(pad) >= step && windCovers(windGridRef.current, windTRef.current)) return;
       const q = new URLSearchParams({
         s: pad.getSouth().toFixed(1),
         n: pad.getNorth().toFixed(1),
         w: pad.getWest().toFixed(1),
         e: pad.getEast().toFixed(1),
-        t: String(windT),
+        t: String(windTRef.current),
       });
+      windAsked.current = windTRef.current;
       clearTimeout(retry);
       try {
         const r = await fetch(`/api/wind?${q}`, { cache: "no-store" });
@@ -189,17 +198,23 @@ export default function FleetMap(props: Props) {
       clearTimeout(debounce);
       debounce = setTimeout(() => load(), 350);
     };
+    windLoad.current = (force) => load(force);
     load(true);
     m.on("moveend", onMove);
     return () => {
       alive = false;
+      windLoad.current = null;
       clearTimeout(retry);
       clearTimeout(debounce);
       m.off("moveend", onMove);
     };
-  }, [windOn, windT]);
+  }, [windOn]);
+  // Scrubbed out of the fetched window: get the window around the new time (the old one shows meanwhile).
+  useEffect(() => {
+    if (windOn && windGrid && !windCovers(windGrid, windT) && windAsked.current !== windT) windLoad.current?.(true);
+  }, [windOn, windT, windGrid]);
   const windAltFt = props.wind?.altFt ?? 0;
-  const windSlice = useMemo(() => (windGrid ? new WindSlice(windGrid, windAltFt * FT) : null), [windGrid, windAltFt]);
+  const windSlice = useMemo(() => (windGrid ? new WindSlice(windGrid, windAltFt * FT, windT) : null), [windGrid, windAltFt, windT]);
   useEffect(() => {
     const m = map.current;
     if (!m) return;

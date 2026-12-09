@@ -392,6 +392,7 @@ export default function Ops() {
           info={windInfo}
           balloonAltFt={balloonAltFt}
           bottom={phone ? phone * 0.62 : 370}
+          t={mapScrubT ?? now}
         />
       )}
 

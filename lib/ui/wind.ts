@@ -1,11 +1,14 @@
-/** /api/wind: forecast nodes on a step° grid, each with its column (height m, u/v m/s per level). */
+/** /api/wind: forecast nodes on a step° grid, each with its column (height m, u/v m/s per level) per hour in times. */
 export interface WindGrid {
   t: number;
+  times: number[]; // ms, hourly
   step: number;
   model: string;
   missing: number;
-  nodes: [number, number, number[], number[], number[]][];
+  nodes: [number, number, ([number[], number[], number[]] | null)[]][];
 }
+/** Does the grid's time window cover t? */
+export const windCovers = (g: WindGrid | null, t: number) => !!g && t >= g.times[0] && t <= g.times[g.times.length - 1];
 
 export const FT = 0.3048;
 export const KT = 1.943844; // m/s → kt
@@ -23,12 +26,19 @@ function atHeight(z: number[], u: number[], v: number[], h: number): [number, nu
 
 const norm = (lon: number) => ((((lon + 180) % 360) + 360) % 360) - 180;
 
-/** The grid at one altitude: wind (u, v m/s) anywhere by bilinear interpolation between nodes. */
+/** The grid at one altitude and time: wind (u, v m/s) anywhere, bilinear between nodes, linear between hours. */
 export class WindSlice {
   private vals = new Map<string, [number, number]>();
-  constructor(private g: WindGrid, altM: number) {
-    for (const [la, lo, z, u, v] of g.nodes) {
-      const w = atHeight(z, u, v, altM);
+  constructor(private g: WindGrid, altM: number, t: number) {
+    const ts = g.times;
+    let i = 0;
+    while (i < ts.length - 2 && ts[i + 1] <= t) i++;
+    const f = Math.max(0, Math.min(1, (t - ts[i]) / (ts[i + 1] - ts[i] || 1)));
+    for (const [la, lo, cols] of g.nodes) {
+      const at = (c: [number[], number[], number[]] | null | undefined) => (c ? atHeight(c[0], c[1], c[2], altM) : null);
+      const a = at(cols[i]);
+      const b = at(cols[i + 1]);
+      const w = a && b ? ([a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])] as [number, number]) : f < 0.5 ? (a ?? b) : (b ?? a);
       if (w) this.vals.set(`${la}:${lo}`, w);
     }
   }

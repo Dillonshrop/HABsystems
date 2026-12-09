@@ -10,17 +10,18 @@ interface Props {
   info: { model: string; t: number; missing: number; nodes: number } | null;
   balloonAltFt?: number | null; // the balloon's altitude at the planner's time: one click to match it
   bottom: number; // px kept clear at the bottom (the planner)
+  t: number; // the planner's (scrubbed) time the map shows
 }
 
 const LEGEND_MAX = 60; // m/s at the top of the legend (~117 kt)
 const TICKS_KT = [0, 20, 40, 60, 80, 100];
 
 /** Wind map altitude slider (1,000 ft steps, top = high) with the speed legend, on the right of the map. */
-export default function WindControl({ altFt, setAltFt, units, info, balloonAltFt, bottom }: Props) {
+export default function WindControl({ altFt, setAltFt, units, info, balloonAltFt, bottom, t }: Props) {
   const set = (ft: number) => setAltFt(Math.max(0, Math.min(WIND_MAX_FT, Math.round(ft / 1000) * 1000)));
   const label = units === "imperial" ? `${altFt.toLocaleString()} ft` : `${Math.round(altFt * FT).toLocaleString()} m`;
   const sub = units === "imperial" ? `${Math.round(altFt * FT).toLocaleString()} m` : `${altFt.toLocaleString()} ft`;
-  const valid = info ? `${new Date(info.t).toISOString().slice(5, 16).replace("T", " ")}Z` : "";
+  const valid = `${new Date(t).toISOString().slice(5, 16).replace("T", " ")}Z`;
   return (
     <div
       className="wind-ctl"

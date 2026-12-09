@@ -13,15 +13,18 @@ const MAX_NODES = 260; // per request (wider views thin the grid)
 const MAX_FETCH = 20; // new forecast nodes fetched per request; the map asks again for the rest
 
 /**
- * Wind map: the forecast (HRRR→ECMWF, the planner's model) on its 3° grid over a box at time t, each node
- * with its whole column (height, u, v per pressure level) so the map can show any altitude without asking
- * again. ?s=&n=&w=&e=&t= (ms). Wide boxes come back on a coarser grid (step, a multiple of 3°).
+ * Wind map: the forecast (HRRR→ECMWF, the planner's model) on its 3° grid over a box, hourly over a window
+ * around time t (2 h before to 10 h after), each node with its whole column (height, u, v per pressure level)
+ * per hour, so the map can show any altitude and scrub through the window without asking again.
+ * ?s=&n=&w=&e=&t= (ms). Wide boxes come back on a coarser grid (step, a multiple of 3°).
  */
 export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams;
   const num = (k: string, d: number) => (Number.isFinite(Number(q.get(k))) && q.get(k) !== null ? Number(q.get(k)) : d);
   const now = Date.now();
   const t = Math.min(now + 120 * H, Math.max(now - 2 * H, num("t", now)));
+  const times: number[] = [];
+  for (let k = -2; k <= 10; k++) times.push(Math.floor(t / H) * H + k * H);
   const s = Math.max(-90, Math.min(90, num("s", 20)));
   const n = Math.max(s, Math.min(90, num("n", 55)));
   let w = num("w", -130);
@@ -51,6 +54,7 @@ export async function GET(req: NextRequest) {
   const field = sharedField();
   const tSec = t / 1000;
   const usable = (x: WindNode | undefined) => !!x && x.times.length > 0 && !!x.models[model] && tSec >= x.times[0] - 3600 && tSec <= x.times[x.times.length - 1] + 1800;
+  type Col = [number[], number[], number[]] | null;
   let need = keys.filter((k) => !usable(field.nodes.get(k)));
   if (need.length) {
     try {
@@ -78,14 +82,18 @@ export async function GET(req: NextRequest) {
     need = keys.filter((k) => !usable(field.nodes.get(k)));
   }
 
-  const nodes: [number, number, number[], number[], number[]][] = [];
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const nodes: [number, number, Col[]][] = [];
   for (const k of keys) {
     const x = field.nodes.get(k);
     if (!usable(x)) continue;
-    const c = nodeColumn(x!, t, model);
-    if (!c) continue;
+    const cols = times.map((tt): Col => {
+      const c = nodeColumn(x!, tt, model);
+      return c ? [c.z.map(Math.round), c.u.map(r1), c.v.map(r1)] : null;
+    });
+    if (!cols.some(Boolean)) continue;
     const [la, lo] = at.get(k)!;
-    nodes.push([la, lo, c.z.map(Math.round), c.u.map((v) => Math.round(v * 10) / 10), c.v.map((v) => Math.round(v * 10) / 10)]);
+    nodes.push([la, lo, cols]);
   }
-  return NextResponse.json({ t, step, model: PREDICTION_MODEL.label, missing: need.length, nodes });
+  return NextResponse.json({ t, times, step, model: PREDICTION_MODEL.label, missing: need.length, nodes });
 }
