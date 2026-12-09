@@ -439,10 +439,10 @@ export default function Ops() {
               reloadSites={reloadSites}
               onClose={() => setLaunching(false)}
               preview={preview}
-              onPreview={(r) => {
-                setScrubT(null);
+              onPreview={(r, keepView) => {
+                if (!keepView) setScrubT(null);
                 setPreview(r);
-                if (r) setShowSpaghetti(true); // show the alternative trajectories with the prediction
+                if (r && !keepView) setShowSpaghetti(true); // show the alternative trajectories with the prediction
               }}
               plannerOpen={plannerOpen}
               setPlannerOpen={setPlannerOpen}

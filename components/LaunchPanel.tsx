@@ -16,7 +16,7 @@ interface Props {
   onClose: () => void;
   onLaunched: (id: string) => void;
   preview: BalloonRecord | null;
-  onPreview: (rec: BalloonRecord | null) => void;
+  onPreview: (rec: BalloonRecord | null, keepView?: boolean) => void; // keepView: same prediction, more detail (suggestions)
   plannerOpen: boolean;
   setPlannerOpen: (v: boolean) => void;
   soundings: "auto" | "0" | "1" | "2"; // shared with the planner, which can change it on the prediction
@@ -143,31 +143,83 @@ export default function LaunchPanel(props: Props) {
     };
   }
 
+  /** The preview request body for the form as it stands, or an error message. */
+  function previewBody(): Record<string, unknown> | string {
+    const b = body();
+    if (typeof b === "string") return b;
+    if ((launchDate || launchTime) && atMs == null) return "Launch time: a UTC date and a 24 h time like 14:30, or clear both for now.";
+    const at = atMs ?? undefined;
+    if (at !== undefined && !(at >= Date.now() - 5 * 60_000 && at <= Date.now() + 72 * 3600_000)) return "Forecasts reach 72 h ahead: predictions need a launch time within the next 72 h (UTC). It can still be scheduled.";
+    const h = Number(horizonH);
+    if (!(h >= 6 && h <= 120)) return "Prediction length must be 6–120 h.";
+    return { ...b, launchAt: at, horizonH: h };
+  }
+  const postPreview = async (b: Record<string, unknown>, suggestions: boolean) => {
+    const r = await fetch("/api/launch/preview", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ops-token": token },
+      body: JSON.stringify({ ...b, suggestions }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error ?? `prediction failed (${r.status})`);
+    if (!j.prediction?.path?.length) throw new Error("No forecast winds yet for this site; try again in a minute.");
+    return j as BalloonRecord;
+  };
+  // The forecast track is worked out ahead, in the background, whenever the form changes (and the server's
+  // wind and terrain caches warm up with it), so PREDICT usually shows it at once. Launch "now" re-runs
+  // after a few minutes so the track doesn't go stale.
+  const ahead = useRef<{ key: string; at: number; p: Promise<BalloonRecord> } | null>(null);
+  const latestKey = useRef("");
+  const [suggesting, setSuggesting] = useState(false);
+  const trackFor = (b: Record<string, unknown>) => {
+    const key = JSON.stringify(b);
+    const a = ahead.current;
+    if (a && a.key === key && Date.now() - a.at < 5 * 60_000) return a.p;
+    const p = postPreview(b, false);
+    ahead.current = { key, at: Date.now(), p };
+    p.catch(() => {
+      if (ahead.current?.p === p) ahead.current = null; // failed: not reused
+    });
+    return p;
+  };
+  const formKey = JSON.stringify(typeof previewBody() === "string" ? null : previewBody());
+  useEffect(() => {
+    if (!canCommand || formKey === "null") return;
+    const id = setTimeout(() => {
+      const b = previewBody();
+      if (typeof b !== "string") trackFor(b).catch(() => {});
+    }, 900);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formKey, canCommand]);
+
   async function predict() {
     setErr(null);
-    const b = body();
+    const b = previewBody();
     if (typeof b === "string") return setErr(b);
-    if ((launchDate || launchTime) && atMs == null) return setErr("Launch time: a UTC date and a 24 h time like 14:30, or clear both for now.");
-    const at = atMs ?? undefined;
-    if (at !== undefined && !(at >= Date.now() - 5 * 60_000 && at <= Date.now() + 72 * 3600_000)) return setErr("Forecasts reach 72 h ahead: predictions need a launch time within the next 72 h (UTC). It can still be scheduled.");
-    const h = Number(horizonH);
-    if (!(h >= 6 && h <= 120)) return setErr("Prediction length must be 6–120 h.");
+    const key = JSON.stringify(b);
+    latestKey.current = key;
     setPredicting(true);
     try {
-      const r = await fetch("/api/launch/preview", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-ops-token": token },
-        body: JSON.stringify({ ...b, launchAt: at, horizonH: h }),
-      });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error ?? `prediction failed (${r.status})`);
-      if (!j.prediction?.path?.length) throw new Error("No forecast winds yet for this site; try again in a minute.");
-      onPreview(j as BalloonRecord);
+      const rec = await trackFor(b);
+      if (latestKey.current !== key) return;
+      onPreview(rec);
       setPlannerOpen(true);
     } catch (e) {
       setErr((e as Error).message);
+      return;
     } finally {
       setPredicting(false);
+    }
+    // Then the suggested flights (the slow part), added to the same prediction when they're ready.
+    setSuggesting(true);
+    try {
+      const full = await postPreview(b, true);
+      if (latestKey.current === key) onPreview(full, true);
+    } catch (e) {
+      if (latestKey.current === key) setErr(`Suggested flights: ${(e as Error).message}`);
+    } finally {
+      if (latestKey.current === key) setSuggesting(false);
     }
   }
 
@@ -342,7 +394,7 @@ export default function LaunchPanel(props: Props) {
       <button className="btn" style={{ width: "100%", marginBottom: 6 }} disabled={predicting} onClick={predict}>
         {predicting ? "PREDICTING…" : preview ? "RE-RUN PREDICTION" : atMs ? `PREDICT FOR ${utc(atMs)}` : "PREDICT FLIGHT"}
       </button>
-      {preview?.prediction && <PreviewSummary rec={preview} units={units} plannerOpen={plannerOpen} setPlannerOpen={setPlannerOpen} onClear={() => onPreview(null)} />}
+      {preview?.prediction && <PreviewSummary rec={preview} units={units} plannerOpen={plannerOpen} setPlannerOpen={setPlannerOpen} suggesting={suggesting} onClear={() => { latestKey.current = ""; setSuggesting(false); onPreview(null); }} />}
 
       {canCommand ? (
         <div className="k" style={{ margin: "12px 0", textTransform: "none", color: "var(--green)" }}>Command code verified on this device.</div>
@@ -416,7 +468,7 @@ function ScheduledLaunches({ list, now, token, reload, onError }: { list: Schedu
 }
 
 /** Key numbers from the pre-launch prediction. */
-function PreviewSummary({ rec, units, plannerOpen, setPlannerOpen, onClear }: { rec: BalloonRecord; units: Units; plannerOpen: boolean; setPlannerOpen: (v: boolean) => void; onClear: () => void }) {
+function PreviewSummary({ rec, units, plannerOpen, setPlannerOpen, suggesting, onClear }: { rec: BalloonRecord; units: Units; plannerOpen: boolean; setPlannerOpen: (v: boolean) => void; suggesting: boolean; onClear: () => void }) {
   const p = rec.prediction!;
   const path = p.path;
   const t0 = rec.state.t;
@@ -432,7 +484,7 @@ function PreviewSummary({ rec, units, plannerOpen, setPlannerOpen, onClear }: { 
       </div>
       <div>Float ≈ {fmtAlt(top, units)}{floatAt ? ` after ${((floatAt[0] - t0) / 3600_000).toFixed(1)} h` : ""}</div>
       <div>End {last[1].toFixed(1)}°, {last[2].toFixed(1)}° at {fmtAlt(last[3], units)}{rec.state.status === "landed" ? " (landed)" : ""}</div>
-      <div className="k" style={{ textTransform: "none" }}>{dips} suggested cruise altitudes, with sounding dips or fixed — in the planner and on the map (Suggestions on)</div>
+      <div className="k" style={{ textTransform: "none" }}>{suggesting ? "Working out the suggested flights…" : `${dips} suggested cruise altitudes, with sounding dips or fixed — in the planner and on the map (Suggestions on)`}</div>
       <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
         <button className="btn primary" onClick={() => setPlannerOpen(!plannerOpen)}>{plannerOpen ? "HIDE PLANNER" : "OPEN PLANNER"}</button>
         <button className="btn ghost" onClick={onClear}>clear</button>

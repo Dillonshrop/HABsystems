@@ -36,7 +36,7 @@ import {
 import { WindField, sharedField } from "../wind/field";
 import { ALL_MODELS, GLOBAL_MODELS, PRED_RUN_MODEL, PREDICTION_MODEL } from "../wind/models";
 import { fetchModelRuns, fetchNodes } from "../wind/openmeteo";
-import { groundAt, groundMaxNear } from "../terrain/tiles";
+import { groundAt, groundMaxNear, prefetchTiles } from "../terrain/tiles";
 import { safeFloor, wxAt, type Wx } from "../wx/hazards";
 import { dbzToRate, radarDbz } from "../wx/radar";
 
@@ -835,13 +835,17 @@ export async function launch(input: LaunchInput) {
  * Pre-launch prediction: the same vehicle and autonomy a launch would get, flown on GFS from `launchAt`
  * (now to +72 h) over `horizonH`, with the suggested flights. Nothing is stored.
  */
-export async function previewLaunch(input: LaunchInput & { launchAt?: number; horizonH?: number }) {
+export async function previewLaunch(input: LaunchInput & { launchAt?: number; horizonH?: number; suggestions?: boolean }) {
   const now = Date.now();
   const t = Math.round(num(input.launchAt, now - 5 * MIN, now + 72 * H, now) / MIN) * MIN;
+  // Terrain around the site in one parallel batch (the ascent's terrain look-ahead would otherwise load it tile by tile).
+  const tilesReady = prefetchTiles(num(input.lat, -85, 85, NaN), num(input.lon, -180, 180, NaN), 2.5).catch(() => {});
   const { rec, field } = await buildLaunch(input, "PREVIEW", Math.max(now, t), "pred");
+  await tilesReady;
   rec.horizonH = Math.round(num(input.horizonH, 6, 120, DEFAULT_HORIZON_H));
   const runs = (await getStore().getMeta<Record<string, number>>("model_runs")) ?? {};
-  rec.prediction = await predict(rec, field, [], runs[PRED_RUN_MODEL] ?? null, true);
+  // suggestions: false = the forecast track alone (fast); the suggested flights follow in a second request.
+  rec.prediction = await predict(rec, field, [], runs[PRED_RUN_MODEL] ?? null, input.suggestions === false ? "never" : true);
   return rec;
 }
 

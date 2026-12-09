@@ -8,7 +8,7 @@ import { PNG } from "pngjs";
 const Z = 8;
 const N = 1 << Z;
 const URL = (x: number, y: number) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${Z}/${x}/${y}.png`;
-const MAX_TILES = 96;
+const MAX_TILES = 256; // ~64 MB decoded
 const tiles = new Map<string, Float32Array>();
 const loading = new Map<string, Promise<Float32Array | null>>();
 
@@ -58,8 +58,22 @@ async function loadTile(tx: number, ty: number): Promise<Float32Array | null> {
 
 const pix = (t: Float32Array, px: number, py: number) => t[Math.min(255, Math.max(0, py)) * 256 + Math.min(255, Math.max(0, px))];
 const key = (q: { x: number; y: number }) => `${Math.floor(q.x)}/${Math.floor(q.y)}`;
-async function loadAll(keys: Iterable<string>) {
-  await Promise.all([...new Set(keys)].map((k) => loadTile(+k.split("/")[0], +k.split("/")[1])));
+/**
+ * Load tiles in parallel. A small miss (a forecast stepping onto new ground) brings each missing tile's 8
+ * neighbours in the same round: the flight moves on into them, and one parallel round beats a string of
+ * single fetches that the forecast waits on one by one.
+ */
+async function loadAll(keys: Iterable<string>, neighbours = true) {
+  const ks = [...new Set(keys)];
+  const missing = ks.filter((k) => !tiles.has(k)).length;
+  const want = new Set<string>(ks);
+  if (neighbours && missing > 0 && missing <= 4) for (const k of ks) {
+    want.add(k);
+    if (tiles.has(k)) continue;
+    const [x, y] = k.split("/").map(Number);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (y + dy >= 0 && y + dy < N) want.add(`${(x + dx + N) % N}/${y + dy}`);
+  }
+  await Promise.all([...want].map((k) => loadTile(+k.split("/")[0], +k.split("/")[1])));
 }
 /** Height at a tile position, from tiles already loaded (NaN if missing). */
 function sample(q: { x: number; y: number }) {
@@ -118,4 +132,16 @@ export async function groundMaxNear(pts: { lat: number; lon: number }[], r = 0.1
     if (maxCache.size > 200_000) maxCache.clear();
   }
   return cells.map((c) => maxCache.get(ck(c)) ?? NaN);
+}
+
+/** Load every tile within ±deg of a point at once (in parallel), ahead of a forecast that starts there. */
+export async function prefetchTiles(lat: number, lon: number, deg: number) {
+  const a = tileXY(lat + deg, lon - deg);
+  const b = tileXY(lat - deg, lon + deg);
+  const need = new Set<string>();
+  let x1 = Math.floor(b.x);
+  if (x1 < Math.floor(a.x)) x1 += N;
+  for (let ty = Math.floor(a.y); ty <= Math.floor(b.y); ty++) for (let tx = Math.floor(a.x); tx <= x1; tx++) need.add(`${tx % N}/${ty}`);
+  if (need.size > MAX_TILES / 2) return; // too wide to be worth holding
+  await loadAll(need, false);
 }
