@@ -26,7 +26,38 @@ interface Props {
 
 export default function LaunchPanel(props: Props) {
   const { point, setPoint, token, setToken, units, sites, reloadSites, onClose, onLaunched, preview, onPreview, plannerOpen, setPlannerOpen, soundings, setSoundings, canCommand } = props;
-  const [launchAt, setLaunchAt] = useState(""); // datetime-local, UTC; empty = now
+  // Launch time in UTC: a date and a 24 h HH:MM, both blank = now.
+  const [launchDate, setLaunchDate] = useState("");
+  const [launchTime, setLaunchTime] = useState("");
+  const timeOk = /^([01]?\d|2[0-3]):?([0-5]\d)$/.exec(launchTime.trim());
+  const launchAt = launchDate && timeOk ? `${launchDate}T${timeOk[1].padStart(2, "0")}:${timeOk[2]}` : "";
+  const setLaunchAt = (v: string) => {
+    setLaunchDate(v.slice(0, 10));
+    setLaunchTime(v.slice(11, 16));
+  };
+  const atMs = launchAt ? Date.parse(`${launchAt}:00Z`) : null;
+  const scheduling = atMs != null && Number.isFinite(atMs) && atMs > Date.now() + 60_000;
+  const [schedule, setSchedule] = useState<ScheduleList | null>(null);
+  const [okMsg, setOkMsg] = useState<string | null>(null);
+  const [utcNow, setUtcNow] = useState(0);
+  const loadSchedule = async () => {
+    try {
+      const r = await fetch("/api/launch/schedule", { cache: "no-store" });
+      if (r.ok) setSchedule(await r.json());
+    } catch {
+      /* shown again on the next refresh */
+    }
+  };
+  useEffect(() => {
+    setUtcNow(Date.now());
+    loadSchedule();
+    const id = setInterval(() => setUtcNow(Date.now()), 15_000);
+    const id2 = setInterval(loadSchedule, 60_000);
+    return () => {
+      clearInterval(id);
+      clearInterval(id2);
+    };
+  }, []);
   const [horizonH, setHorizonH] = useState("72");
   const [predicting, setPredicting] = useState(false);
   // Free-text lat/lon (so "-" or "35." can be typed); synced when the point changes from the map or a site.
@@ -116,8 +147,9 @@ export default function LaunchPanel(props: Props) {
     setErr(null);
     const b = body();
     if (typeof b === "string") return setErr(b);
-    const at = launchAt ? Date.parse(`${launchAt}:00Z`) : undefined;
-    if (at !== undefined && !(at >= Date.now() - 5 * 60_000 && at <= Date.now() + 72 * 3600_000)) return setErr("Launch time must be within the next 72 h (UTC).");
+    if ((launchDate || launchTime) && atMs == null) return setErr("Launch time: a UTC date and a 24 h time like 14:30, or clear both for now.");
+    const at = atMs ?? undefined;
+    if (at !== undefined && !(at >= Date.now() - 5 * 60_000 && at <= Date.now() + 72 * 3600_000)) return setErr("Forecasts reach 72 h ahead: predictions need a launch time within the next 72 h (UTC). It can still be scheduled.");
     const h = Number(horizonH);
     if (!(h >= 6 && h <= 120)) return setErr("Prediction length must be 6–120 h.");
     setPredicting(true);
@@ -150,10 +182,25 @@ export default function LaunchPanel(props: Props) {
 
   async function go() {
     setErr(null);
+    setOkMsg(null);
     const b = body();
     if (typeof b === "string") return setErr(b);
+    if ((launchDate || launchTime) && atMs == null) return setErr("Launch time: a UTC date and a 24 h time like 14:30, or clear both to launch now.");
+    if (atMs != null && !scheduling) return setErr("That launch time has passed. Pick a later time (UTC), or clear it to launch now.");
     setBusy(true);
     try {
+      if (scheduling) {
+        const r = await fetch("/api/launch/schedule", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-ops-token": token },
+          body: JSON.stringify({ ...b, launchAt: atMs }),
+        });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error ?? `scheduling failed (${r.status})`);
+        setOkMsg(`Scheduled ${utc(j.at)} from ${(b.site as string) || "this point"}. It launches on its own at that minute.`);
+        await loadSchedule();
+        return;
+      }
       const r = await fetch("/api/launch", {
         method: "POST",
         headers: { "content-type": "application/json", "x-ops-token": token },
@@ -176,7 +223,7 @@ export default function LaunchPanel(props: Props) {
         <button className="btn ghost" onClick={onClose} aria-label="Close">x</button>
       </div>
       <div className="k" style={{ margin: "4px 0 12px", textTransform: "none" }}>
-        Pick a saved site or click the map. Predict first to see the forecast track (HRRR, then ECMWF) and the trajectories you could take; LAUNCH NOW releases the balloon on live model winds and it takes over autonomously at float.
+        Pick a saved site or click the map, and a launch time in UTC (blank = now). Predict to see the forecast track for that time (HRRR, then ECMWF) and the trajectories you could take. LAUNCH NOW releases the balloon at once; with a launch time set it is scheduled and releases itself at that minute. It takes over autonomously at float.
       </div>
 
       <div className="field" style={{ marginBottom: 8 }}>
@@ -264,19 +311,36 @@ export default function LaunchPanel(props: Props) {
       </div>}
 
       <div className="sep" />
-      <div className="k" style={{ marginBottom: 6 }}>Pre-launch prediction</div>
-      <div className="grid2" style={{ marginBottom: 8 }}>
+      <div className="k" style={{ marginBottom: 6 }}>Launch time · UTC{utcNow ? ` · now ${utc(utcNow)}` : ""}</div>
+      <div className="grid2" style={{ marginBottom: 4 }}>
         <div className="field">
-          <span className="k">Launch time (UTC, blank = now)</span>
-          <input className="in" type="datetime-local" value={launchAt} onChange={(e) => setLaunchAt(e.target.value)} />
+          <span className="k">Date (UTC)</span>
+          <input className="in" type="date" value={launchDate} min={utcNow ? isoMin(utcNow).slice(0, 10) : undefined} onChange={(e) => setLaunchDate(e.target.value)} />
         </div>
+        <div className="field">
+          <span className="k">Time (UTC, 24 h)</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <input className="in" placeholder="14:30" inputMode="numeric" value={launchTime} onChange={(e) => setLaunchTime(e.target.value)} />
+            <span>Z</span>
+          </div>
+        </div>
+      </div>
+      <div style={{ display: "flex", gap: 4, marginBottom: 8, flexWrap: "wrap" }}>
+        <button className={`btn ${launchAt || launchDate || launchTime ? "ghost" : ""}`} onClick={() => setLaunchAt("")}>now</button>
+        {[1, 3, 6].map((h) => (
+          <button key={h} className="btn ghost" onClick={() => setLaunchAt(isoMin(Math.ceil((Date.now() + h * 3600_000) / 3600_000) * 3600_000))}>+{h} h</button>
+        ))}
+        <button className="btn ghost" onClick={() => setLaunchAt(isoMin(Math.ceil((Date.now() + 60_000) / 43_200_000) * 43_200_000))}>next {new Date(Math.ceil((Date.now() + 60_000) / 43_200_000) * 43_200_000).getUTCHours() ? "12Z" : "00Z"}</button>
+        <span className="k" style={{ alignSelf: "center", textTransform: "none" }}>{atMs ? `${utc(atMs)} · ${until(atMs - Date.now())}` : "launches now"}</span>
+      </div>
+      <div className="grid2" style={{ marginBottom: 8 }}>
         <div className="field">
           <span className="k">Predict for (h)</span>
           <input className="in" value={horizonH} onChange={(e) => setHorizonH(e.target.value)} />
         </div>
       </div>
       <button className="btn" style={{ width: "100%", marginBottom: 6 }} disabled={predicting} onClick={predict}>
-        {predicting ? "PREDICTING…" : preview ? "RE-RUN PREDICTION" : "PREDICT FLIGHT"}
+        {predicting ? "PREDICTING…" : preview ? "RE-RUN PREDICTION" : atMs ? `PREDICT FOR ${utc(atMs)}` : "PREDICT FLIGHT"}
       </button>
       {preview?.prediction && <PreviewSummary rec={preview} units={units} plannerOpen={plannerOpen} setPlannerOpen={setPlannerOpen} onClear={() => onPreview(null)} />}
 
@@ -290,10 +354,64 @@ export default function LaunchPanel(props: Props) {
       )}
 
       <button className="btn primary" style={{ width: "100%", padding: 9 }} disabled={busy} onClick={go}>
-        {busy ? "LAUNCHING…" : "LAUNCH NOW"}
+        {busy ? (scheduling ? "SCHEDULING…" : "LAUNCHING…") : scheduling ? `SCHEDULE LAUNCH · ${utc(atMs!)}` : "LAUNCH NOW"}
       </button>
       {err && <div className="err">{err}</div>}
+      {okMsg && <div className="ok">{okMsg}</div>}
+      <ScheduledLaunches list={schedule} now={utcNow} token={token} reload={loadSchedule} onError={setErr} />
     </div>
+  );
+}
+
+/** "12-09 14:30Z": UTC, minute resolution. */
+const utc = (t: number) => new Date(t).toISOString().slice(5, 16).replace("T", " ") + "Z";
+/** datetime-local value for a UTC time. */
+const isoMin = (t: number) => new Date(t).toISOString().slice(0, 16);
+const until = (ms: number) => {
+  if (ms <= 0) return "due";
+  const m = Math.round(ms / 60_000);
+  return m < 60 ? `in ${m} min` : m < 48 * 60 ? `in ${Math.floor(m / 60)} h ${m % 60} min` : `in ${Math.round(m / 1440)} d`;
+};
+
+interface ScheduleList {
+  scheduled: { id: string; at: number; input: { site?: string; lat: number; lon: number; profile?: string }; attempts?: number }[];
+  recent: { id: string; at: number; site: string; balloonId?: string; error?: string }[];
+}
+
+/** Pending scheduled launches (cancellable) and the latest released ones. */
+function ScheduledLaunches({ list, now, token, reload, onError }: { list: ScheduleList | null; now: number; token: string; reload: () => Promise<void>; onError: (e: string | null) => void }) {
+  if (!list || (!list.scheduled.length && !list.recent.length)) return null;
+  const cancel = async (id: string) => {
+    onError(null);
+    const r = await fetch(`/api/launch/schedule?id=${encodeURIComponent(id)}`, { method: "DELETE", headers: { "x-ops-token": token } });
+    if (!r.ok) onError((await r.json().catch(() => ({}))).error ?? "could not cancel");
+    await reload();
+  };
+  return (
+    <>
+      <div className="sep" />
+      {list.scheduled.length > 0 && <div className="k" style={{ marginBottom: 6 }}>Scheduled launches (UTC)</div>}
+      {list.scheduled.map((s) => (
+        <div key={s.id} className="box" style={{ marginBottom: 4, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+          <div>
+            <div>{utc(s.at)} · {s.input.site || `${s.input.lat.toFixed(2)}, ${s.input.lon.toFixed(2)}`}</div>
+            <div className="k" style={{ textTransform: "none" }}>
+              {s.input.profile ?? "standard"} · {now ? until(s.at - now) : ""}{s.attempts ? ` · retrying (${s.attempts})` : ""}
+            </div>
+          </div>
+          <button className="btn ghost" onClick={() => cancel(s.id)}>cancel</button>
+        </div>
+      ))}
+      {list.recent.length > 0 && (
+        <div className="k" style={{ marginTop: 6, textTransform: "none", lineHeight: 1.6 }}>
+          {list.recent.slice(0, 3).map((r) => (
+            <div key={r.id}>
+              {utc(r.at)} {r.site}: {r.balloonId ? `launched as ${r.balloonId}` : `failed (${r.error})`}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
