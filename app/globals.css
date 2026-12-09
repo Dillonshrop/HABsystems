@@ -200,3 +200,15 @@ button.tile:hover { border-color: #4a6178; background: #13202f; }
 .globe3d-canvas .cesium-viewer-bottom, .globe3d-canvas .cesium-widget-credits, .globe3d-canvas .cesium-credit-lightbox-overlay { display: none !important; }
 .globe3d-msg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
 .globe3d-attr { position: absolute; right: 4px; bottom: 2px; z-index: 5; font-size: 10px; color: var(--dim); background: rgba(12, 22, 34, 0.7); padding: 1px 5px; pointer-events: none; }
+/* Planner wind map: altitude slider + speed legend on the right of the map */
+.wind-ctl { position: absolute; right: 10px; top: 96px; z-index: 700; width: 128px; background: var(--panel); border: 1px solid var(--line2); padding: 8px; display: flex; flex-direction: column; user-select: none; }
+.wind-alt { display: flex; flex-direction: column; align-items: center; margin-bottom: 6px; }
+.wind-alt b { color: var(--hi); font-weight: 400; font-size: 15px; }
+.wind-body { flex: 1; min-height: 140px; display: flex; gap: 8px; justify-content: center; }
+.wind-slider { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.wind-slider .btn { padding: 1px 8px; font-size: 10px; }
+.wind-slider input[type="range"] { flex: 1; writing-mode: vertical-lr; direction: rtl; width: 22px; margin: 0; accent-color: #5fd37a; cursor: ns-resize; }
+.wind-legend { position: relative; width: 40px; }
+.wind-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 10px; border: 1px solid var(--line2); }
+.wind-legend span { position: absolute; left: 14px; transform: translateY(50%); font-size: 10px; color: var(--dim); }
+.wind-legend .wind-unit { top: -14px; bottom: auto; transform: none; }

@@ -239,3 +239,19 @@ export function sharedField() {
   g.__habField.prune();
   return g.__habField;
 }
+
+/**
+ * One node's column at time tMs for the wind map: geopotential height (m) and u/v (m/s) per level, levels
+ * without data dropped, height ascending. Null when the node has nothing for that time.
+ */
+export function nodeColumn(node: WindNode, tMs: number, blend: Blend): { z: number[]; u: number[]; v: number[] } | null {
+  const out = { z: [] as number[], u: [] as number[], v: [] as number[] };
+  for (const L of nodeLevels(node, tMs / 1000, blend)) {
+    if (L.z == null || L.u == null || L.v == null) continue;
+    if (out.z.length && L.z <= out.z[out.z.length - 1]) continue;
+    out.z.push(L.z);
+    out.u.push(L.u);
+    out.v.push(L.v);
+  }
+  return out.z.length >= 2 ? out : null;
+}

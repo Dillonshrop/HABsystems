@@ -54,6 +54,13 @@ function take(weight: number) {
   spent.push({ at: now, w: weight });
 }
 let blockedUntil = 0;
+/** Share of this minute's request budget still free (0..1); background users (the wind map) leave the rest to the sim. */
+export function budgetFree() {
+  const now = Date.now();
+  if (now < blockedUntil) return 0;
+  const used = spent.filter((x) => now - x.at <= 60_000).reduce((a, x) => a + x.w, 0);
+  return Math.max(0, 1 - used / BUDGET_PER_MIN);
+}
 
 async function getJson(url: string, weight: number, tries = 2): Promise<unknown> {
   if (Date.now() < blockedUntil) throw new RateLimited("Open-Meteo rate limit, backing off");

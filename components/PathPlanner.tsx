@@ -51,6 +51,8 @@ interface Props {
   onPreviewPath?: (path: PathPoint[] | null) => void; // live what-if path for the plan being edited (map)
   launchSoundings: "auto" | "0" | "1" | "2"; // pre-launch: the launch form's setting (re-runs the prediction)
   setLaunchSoundings: (v: "auto" | "0" | "1" | "2") => void;
+  windOn?: boolean; // wind map (forecast winds at one altitude) on the 2D map
+  setWindOn?: (v: boolean) => void;
 }
 
 type SoundingsOpt = "auto" | "0" | "1" | "2";
@@ -364,6 +366,11 @@ export default function PathPlanner(p: Props) {
         <button className={`btn${p.modelCloud ? " primary" : ""}`} onClick={() => p.setModelCloud(!p.modelCloud)} title="Model total cloud cover at the scrubbed time (faint): HRRR over the US, ECMWF elsewhere">
           MODEL CLOUD {p.modelCloud ? "ON" : "OFF"}
         </button>
+        {p.setWindOn && (
+          <button className={`btn${p.windOn ? " primary" : ""}`} onClick={() => p.setWindOn!(!p.windOn)} title="Forecast winds on the map at one altitude (slider on the right, 1,000 ft steps): shaded by speed, with wind barbs, at the scrubbed time">
+            WIND {p.windOn ? "ON" : "OFF"}
+          </button>
+        )}
         <span className="k" style={{ textTransform: "none" }} title={p.preview ? "Autonomous soundings per day for this launch; changing it re-runs the prediction" : "Autonomous soundings per day, uplinked on the next pass (doesn't change the flight mode)"}>
           soundings/day
         </span>

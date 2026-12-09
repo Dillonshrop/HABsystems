@@ -12,6 +12,7 @@ import LaunchPanel from "./LaunchPanel";
 import MenuDrawer, { type MapStyle, type Site } from "./MenuDrawer";
 import PathPlanner from "./PathPlanner";
 import MultiPlanner from "./MultiPlanner";
+import WindControl from "./WindControl";
 
 const FleetMap = dynamic(() => import("./FleetMap"), { ssr: false });
 const Globe3D = dynamic(() => import("./Globe3D"), { ssr: false });
@@ -55,6 +56,10 @@ export default function Ops() {
   const [replayT, setReplayT] = useState<number | null>(null);
   const [modelPrecip, setModelPrecip] = useState(false);
   const [modelCloud, setModelCloud] = useState(false);
+  // Planner wind map: forecast winds at one altitude (1,000 ft steps).
+  const [windOn, setWindOn] = useState(false);
+  const [windAltFt, setWindAltFt] = useState(40_000);
+  const [windInfo, setWindInfo] = useState<{ model: string; t: number; missing: number; nodes: number } | null>(null);
   const [tokenStatus, setTokenStatus] = useState<"none" | "checking" | "ok" | "bad">("none");
   const [launchSoundings, setLaunchSoundings] = useState<"auto" | "0" | "1" | "2">("auto");
   const [precipInfo, setPrecipInfo] = useState<string | null>(null);
@@ -290,6 +295,20 @@ export default function Ops() {
       ? { ...preview, track: [[preview.state.t, preview.state.lat, preview.state.lon, preview.state.alt, 0]], commands: [], windColumn: [] }
       : null;
   const mapDetail = previewDetail ?? detail;
+  const windShown = plannerOpen && windOn && !globe && !!mapDetail;
+  // The balloon's altitude at the planner's time (its forecast), for the wind map's BALLOON ALT button.
+  const balloonAltFt = (() => {
+    if (!mapDetail) return null;
+    const t = mapScrubT ?? now;
+    const path = mapDetail.prediction?.path;
+    let alt = mapDetail.lastPacket?.alt ?? mapDetail.state.alt;
+    if (path?.length && t > path[0][0]) alt = (path.find((q) => q[0] >= t) ?? path[path.length - 1])[3];
+    return Math.round(alt / 0.3048 / 1000) * 1000;
+  })();
+  const toggleWind = (v: boolean) => {
+    if (v && !windOn && balloonAltFt != null) setWindAltFt(Math.min(100_000, balloonAltFt));
+    setWindOn(v);
+  };
   const mapSelected = previewDetail ? previewDetail.id : selected;
   useEffect(() => {
     if (!launching) setPreview(null);
@@ -361,7 +380,19 @@ export default function Ops() {
         airspace={plannerOpen && showAirspace ? airspace : null}
         previewPath={plannerOpen ? previewPath : null}
         replayT={replayT}
+        wind={windShown ? { altFt: windAltFt, t: mapScrubT ?? Date.now() } : null}
+        onWindInfo={setWindInfo}
       />
+      )}
+      {windShown && (
+        <WindControl
+          altFt={windAltFt}
+          setAltFt={setWindAltFt}
+          units={units}
+          info={windInfo}
+          balloonAltFt={balloonAltFt}
+          bottom={phone ? phone * 0.62 : 370}
+        />
       )}
 
       <div className="topbar">
@@ -478,6 +509,8 @@ export default function Ops() {
           showAirspace={showAirspace}
           setShowAirspace={saveAirspace}
           onPreviewPath={setPreviewPath}
+          windOn={windOn && !globe}
+          setWindOn={globe ? undefined : toggleWind}
         />
       )}
 

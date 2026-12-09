@@ -9,6 +9,8 @@ import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/l
 import { activeAt, areaColor, type Indexed } from "@/lib/ui/airspace";
 import { trackAt } from "@/lib/ui/live";
 import { multiAt, multiColor } from "./MultiPlanner";
+import { FT, WindSlice, type WindGrid } from "@/lib/ui/wind";
+import { WindCanvasLayer } from "@/lib/ui/windLayer";
 
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
@@ -51,6 +53,9 @@ interface Props {
   airspace: Indexed[] | null; // shown when the planner's AIRSPACE toggle is on
   previewPath: PathPoint[] | null; // planner live preview of a draft plan
   replayT: number | null;
+  /** Planner wind map: forecast winds at this altitude (ft) and time, shaded by speed with barbs. */
+  wind?: { altFt: number; t: number } | null;
+  onWindInfo?: (info: { model: string; t: number; missing: number; nodes: number } | null) => void;
   /** Multiselect: the picked balloons, their details (forecasts) and the shared forecast time. */
   multi?: { ids: string[]; details: Record<string, BalloonDetail>; t: number | null } | null; // landed flight being replayed: marker at this time, track flown so far highlighted
 }
@@ -132,6 +137,80 @@ export default function FleetMap(props: Props) {
   const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion });
   cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion };
   const centered = useRef<string | null>(null);
+  // Wind map: the grid for the view (whole columns, so the altitude slider needs no new request), drawn
+  // as one altitude slice on a canvas in the weather pane.
+  const windLayer = useRef<WindCanvasLayer | null>(null);
+  const [windGrid, setWindGrid] = useState<WindGrid | null>(null);
+  const windOn = !!props.wind;
+  const windT = props.wind ? Math.round(props.wind.t / 600_000) * 600_000 : 0;
+  const windInfo = useRef(props.onWindInfo);
+  windInfo.current = props.onWindInfo;
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !windOn) {
+      setWindGrid(null);
+      windInfo.current?.(null);
+      return;
+    }
+    let alive = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let debounce: ReturnType<typeof setTimeout> | undefined;
+    let box: L.LatLngBounds | null = null;
+    let step = Infinity;
+    // Grid step the server would use for a box (it thins wide views to ~260 nodes).
+    const stepFor = (b: L.LatLngBounds) => 3 * Math.max(1, Math.ceil(Math.sqrt((((b.getNorth() - b.getSouth()) / 3 + 2) * ((b.getEast() - b.getWest()) / 3 + 2)) / 260)));
+    const load = async (force = false) => {
+      const view = m.getBounds();
+      const pad = view.pad(0.3);
+      if (!force && box && box.contains(view) && stepFor(pad) >= step) return;
+      const q = new URLSearchParams({
+        s: pad.getSouth().toFixed(1),
+        n: pad.getNorth().toFixed(1),
+        w: pad.getWest().toFixed(1),
+        e: pad.getEast().toFixed(1),
+        t: String(windT),
+      });
+      clearTimeout(retry);
+      try {
+        const r = await fetch(`/api/wind?${q}`, { cache: "no-store" });
+        if (!r.ok) throw new Error(`wind ${r.status}`);
+        const g = (await r.json()) as WindGrid;
+        if (!alive) return;
+        box = pad;
+        step = g.step;
+        setWindGrid(g);
+        windInfo.current?.({ model: g.model, t: g.t, missing: g.missing, nodes: g.nodes.length });
+        if (g.missing > 0) retry = setTimeout(() => alive && load(true), 8_000); // the rest of the grid, as it's fetched
+      } catch {
+        if (alive) retry = setTimeout(() => alive && load(true), 20_000);
+      }
+    };
+    const onMove = () => {
+      clearTimeout(debounce);
+      debounce = setTimeout(() => load(), 350);
+    };
+    load(true);
+    m.on("moveend", onMove);
+    return () => {
+      alive = false;
+      clearTimeout(retry);
+      clearTimeout(debounce);
+      m.off("moveend", onMove);
+    };
+  }, [windOn, windT]);
+  const windAltFt = props.wind?.altFt ?? 0;
+  const windSlice = useMemo(() => (windGrid ? new WindSlice(windGrid, windAltFt * FT) : null), [windGrid, windAltFt]);
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    if (!windOn) {
+      windLayer.current?.remove();
+      windLayer.current = null;
+      return;
+    }
+    if (!windLayer.current) windLayer.current = new WindCanvasLayer().addTo(m);
+    windLayer.current.setSlice(windSlice);
+  }, [windOn, windSlice]);
   const replaying = props.replayT != null;
   // Follow mode (double-click a balloon): the map keeps it in view as new fixes arrive.
   const [follow, setFollow] = useState<string | null>(null);
