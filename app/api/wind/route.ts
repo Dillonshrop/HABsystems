@@ -95,5 +95,10 @@ export async function GET(req: NextRequest) {
     const [la, lo] = at.get(k)!;
     nodes.push([la, lo, cols]);
   }
-  return NextResponse.json({ t, times, step, model: PREDICTION_MODEL.label, missing: need.length, nodes });
+  // A complete grid is good for minutes (the forecast runs hourly): the CDN answers repeats of the same view and
+  // hour without the function or the database. Partial grids aren't cached, so the map's retries get the rest.
+  return NextResponse.json(
+    { t, times, step, model: PREDICTION_MODEL.label, missing: need.length, nodes },
+    { headers: need.length ? { "cache-control": "no-store" } : { "cache-control": "public, s-maxage=600, stale-while-revalidate=1800" } },
+  );
 }

@@ -114,6 +114,8 @@ class WorldGroup extends L.LayerGroup {
   }
 }
 
+const hourOf = (t: number) => Math.floor(t / 3600_000) * 3600_000;
+
 export default function FleetMap(props: Props) {
   const { fleet, selected, detail, onSelect, onDeselect, launchMode, launchPoint, onPickLaunch, showSpaghetti, selectedSuggestion, mapStyle, radar, clouds, units } = props;
   const el = useRef<HTMLDivElement>(null);
@@ -150,7 +152,7 @@ export default function FleetMap(props: Props) {
   const windGridRef = useRef<WindGrid | null>(null);
   windGridRef.current = windGrid;
   const windLoad = useRef<((force?: boolean) => void) | null>(null);
-  const windAsked = useRef(0); // time of the last window requested
+  const windAsked = useRef(0); // hour of the last window requested
   const windInfo = useRef(props.onWindInfo);
   windInfo.current = props.onWindInfo;
   useEffect(() => {
@@ -165,20 +167,30 @@ export default function FleetMap(props: Props) {
     let debounce: ReturnType<typeof setTimeout> | undefined;
     let box: L.LatLngBounds | null = null;
     let step = Infinity;
+    // One request at a time: a scrub or play past the window asks again only once the last answer is in
+    // (a burst of these starved the database and timed out the fleet and the cron).
+    let busy = false;
+    let again = false;
     // Grid step the server would use for a box (it thins wide views to ~260 nodes).
     const stepFor = (b: L.LatLngBounds) => 3 * Math.max(1, Math.ceil(Math.sqrt((((b.getNorth() - b.getSouth()) / 3 + 2) * ((b.getEast() - b.getWest()) / 3 + 2)) / 260)));
     const load = async (force = false) => {
       const view = m.getBounds();
       const pad = view.pad(0.3);
       if (!force && box && box.contains(view) && stepFor(pad) >= step && windCovers(windGridRef.current, windTRef.current)) return;
+      if (busy) {
+        again = true;
+        return;
+      }
+      busy = true;
+      // Whole degrees and the hour: the same view asks the same URL, which the CDN can answer.
       const q = new URLSearchParams({
-        s: pad.getSouth().toFixed(1),
-        n: pad.getNorth().toFixed(1),
-        w: pad.getWest().toFixed(1),
-        e: pad.getEast().toFixed(1),
-        t: String(windTRef.current),
+        s: String(Math.floor(pad.getSouth())),
+        n: String(Math.ceil(pad.getNorth())),
+        w: String(Math.floor(pad.getWest())),
+        e: String(Math.ceil(pad.getEast())),
+        t: String(hourOf(windTRef.current)),
       });
-      windAsked.current = windTRef.current;
+      windAsked.current = hourOf(windTRef.current);
       clearTimeout(retry);
       try {
         const r = await fetch(`/api/wind?${q}`, { cache: "no-store" });
@@ -192,6 +204,12 @@ export default function FleetMap(props: Props) {
         if (g.missing > 0) retry = setTimeout(() => alive && load(true), 8_000); // the rest of the grid, as it's fetched
       } catch {
         if (alive) retry = setTimeout(() => alive && load(true), 20_000);
+      } finally {
+        busy = false;
+        if (again && alive) {
+          again = false;
+          load(true);
+        }
       }
     };
     const onMove = () => {
@@ -211,7 +229,7 @@ export default function FleetMap(props: Props) {
   }, [windOn]);
   // Scrubbed out of the fetched window: get the window around the new time (the old one shows meanwhile).
   useEffect(() => {
-    if (windOn && windGrid && !windCovers(windGrid, windT) && windAsked.current !== windT) windLoad.current?.(true);
+    if (windOn && windGrid && !windCovers(windGrid, windT) && windAsked.current !== hourOf(windT)) windLoad.current?.(true);
   }, [windOn, windT, windGrid]);
   const windAltFt = props.wind?.altFt ?? 0;
   const windSlice = useMemo(() => (windGrid ? new WindSlice(windGrid, windAltFt * FT, windT) : null), [windGrid, windAltFt, windT]);
