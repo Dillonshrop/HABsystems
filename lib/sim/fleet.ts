@@ -59,9 +59,13 @@ const SUGGEST_ALTS = [9000, 10000, 11000, 12000, 13000, 14000, 15000, 16000, 170
 const SUGGEST_EVERY_MS = 15 * MIN;
 
 const SOLAR_PEAK_W = 15;
-// Load: avionics + heaters, and the satcom radio, whose share scales with how often the balloon talks.
-const BASE_W = 1.5;
-const RADIO_W = 0.7; // at one pass a minute (2.2 W total, the old fixed load)
+// Load: avionics + heaters (always on), and the satcom radio, the big consumer: each pass wakes the modem,
+// acquires the satellite and transmits, so its average draw scales with how often the balloon talks.
+// Every minute 2.2 W in all; every 5 min 0.92 W; every 10 min 0.76 W; hourly 0.63 W (3.5x less).
+const BASE_W = 0.6;
+const RADIO_W = 1.6; // average at one pass a minute
+/** Average load (W) aloft when talking every linkMin minutes. */
+export const loadW = (linkMin: number) => BASE_W + RADIO_W / Math.max(1, linkMin);
 
 // Satcom link discipline: the balloon talks every minute when power is fine, and stretches the interval
 // as the battery runs down, more so when sunrise (panels out-producing the load) is far off.
@@ -80,13 +84,10 @@ export function hoursToSun(s: BalloonState) {
 export function linkInterval(batteryWh: number, capacityWh: number, sunInH: number | null) {
   const pct = (100 * batteryWh) / capacityWh;
   let level = pct >= 40 ? 0 : pct >= 25 ? 1 : pct >= 15 ? 2 : pct >= 8 ? 3 : pct >= 4 ? 4 : 5;
-  if (sunInH !== 0 && pct < 50) {
-    // Energy to last until the sun is back, at the base load alone, vs what's in the battery.
-    const need = (sunInH ?? 36) * BASE_W;
-    const reserve = batteryWh / Math.max(0.1, need);
-    if (reserve < 1) level += 2;
-    else if (reserve < 1.5) level += 1;
-    if (pct < 25 && (sunInH ?? 36) > 8) level += 1; // a long night ahead on a low battery
+  if (sunInH !== 0) {
+    // Until the sun is back: the fastest rate whose load the battery carries there with 30 % to spare.
+    const hours = sunInH ?? 36;
+    while (level < LINK_LEVELS.length - 1 && batteryWh < 1.3 * hours * loadW(LINK_LEVELS[level])) level++;
   }
   return LINK_LEVELS[Math.min(LINK_LEVELS.length - 1, level)];
 }
@@ -194,6 +195,7 @@ function makePacket(rec: BalloonRecord, col: EnvColumn | null, models: string[],
     gasT: s.gasT,
     batteryPct: (100 * rec.power.batteryWh) / rec.power.capacityWh,
     solarW: solarPower(s),
+    loadW: s.status === "landed" ? 0.3 : loadW(rec.power.linkMin ?? 1),
     sunElev: d.sunElev,
     models,
     hold: s.plan && s.plan.points.length === 1 ? { target: s.plan.points[0][1], band: s.plan.band } : null,
@@ -229,7 +231,7 @@ function solarPower(s: Pick<BalloonState, "status" | "lat" | "lon" | "t" | "alt"
 }
 
 function updatePower(rec: BalloonRecord, seconds: number) {
-  const load = rec.state.status === "landed" ? 0.3 : BASE_W + RADIO_W / (rec.power.linkMin ?? 1);
+  const load = rec.state.status === "landed" ? 0.3 : loadW(rec.power.linkMin ?? 1);
   const net = solarPower(rec.state) - load;
   rec.power.batteryWh = Math.min(rec.power.capacityWh, Math.max(0, rec.power.batteryWh + (net * seconds) / 3600));
 }

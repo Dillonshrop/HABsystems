@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hoursToSun, linkInterval } from "../lib/sim/fleet";
+import { hoursToSun, linkInterval, loadW } from "../lib/sim/fleet";
 import { DEFAULT_PARAMS, initialState } from "../lib/sim/balloon";
 import { standardAtmosphere } from "../lib/sim/atmosphere";
 
@@ -29,5 +29,23 @@ describe("satcom link discipline", () => {
     expect(night).toBeGreaterThan(6);
     expect(night).toBeLessThan(12);
     expect(hoursToSun(at("2026-12-21T12:00:00Z", 80, 0))).toBeNull(); // polar night
+  });
+  it("talking less cuts the battery drain several-fold", () => {
+    expect(loadW(1)).toBeCloseTo(2.2, 5);
+    expect(loadW(5)).toBeLessThan(loadW(1) / 2);
+    expect(loadW(60)).toBeLessThan(loadW(1) / 3);
+  });
+  it("stretching the link carries a low battery through a long night", () => {
+    // 12 h of darkness on 15 Wh (30 %): talking every minute runs flat; the link discipline makes it to sunrise.
+    const night = (adaptive: boolean) => {
+      let wh = 15;
+      for (let m = 0; m < 12 * 60; m++) {
+        const link = adaptive ? linkInterval(wh, 50, 12 - m / 60) : 1;
+        wh = Math.max(0, wh - loadW(link) / 60);
+      }
+      return wh;
+    };
+    expect(night(false)).toBe(0);
+    expect(night(true)).toBeGreaterThan(3);
   });
 });

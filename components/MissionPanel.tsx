@@ -340,7 +340,7 @@ function Mission({ d, units, now, replayT, setReplayT }: { d: BalloonDetail; uni
               <span className="k">Battery</span>
               <span className="val" style={{ color: p.batteryPct < 25 ? "#f2d43a" : undefined }}>{Math.round(p.batteryPct)}%</span>
               <span className="k" style={{ textTransform: "none" }} title={p.sunInH == null ? "No usable sunlight expected within 36 h" : p.sunInH > 0 ? `Panels out-produce the load again in about ${p.sunInH.toFixed(1)} h` : "Panels are charging"}>
-                solar {p.solarW.toFixed(1)} W{(p.linkMin ?? 1) > 1 ? ` · talks every ${p.linkMin} min` : ""}
+                solar {p.solarW.toFixed(1)} W{p.loadW != null ? ` · load ${p.loadW.toFixed(2)} W` : ""}{(p.linkMin ?? 1) > 1 ? ` · talks every ${p.linkMin} min` : ""}
               </span>
             </div>
           </>

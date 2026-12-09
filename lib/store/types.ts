@@ -28,6 +28,7 @@ export interface Packet {
   gasT: number; // K
   batteryPct: number;
   solarW: number;
+  loadW?: number; // average draw: base + the radio at the current talk rate
   sunElev: number;
   models: string[]; // models in the median at this position
   hold: { target: number; band: number } | null;
