@@ -1058,7 +1058,13 @@ export async function fleetView() {
   const store = getStore();
   const now = Date.now();
   // Landed balloons stay on the map (greyed) for 10 days after touchdown, then drop off.
-  const balloons = (await store.getBalloons()).filter((b) => {
+  const [all, lastTick, lastWeather, modelRuns] = await Promise.all([
+    store.getBalloons({ lite: true }),
+    store.getMeta<number>("last_tick"),
+    store.getMeta<number>("last_weather"),
+    store.getMeta<Record<string, number>>("model_runs"),
+  ]);
+  const balloons = all.filter((b) => {
     if (b.state.status !== "landed") return true;
     const landedAt = b.state.landedAt ?? b.lastPacket?.t ?? b.updatedAt;
     return now - landedAt < LANDED_RETENTION_MS;
@@ -1074,9 +1080,9 @@ export async function fleetView() {
   }
   return {
     now: Date.now(),
-    lastTick: await store.getMeta<number>("last_tick"),
-    lastWeather: await store.getMeta<number>("last_weather"),
-    modelRuns: await store.getMeta<Record<string, number>>("model_runs"),
+    lastTick,
+    lastWeather,
+    modelRuns,
     balloons: balloons.map((b) => {
       const tr = byId.get(b.id) ?? [];
       // What the ground last heard: the latest packet (balloons on a low battery talk less often).

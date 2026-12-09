@@ -155,7 +155,8 @@ export interface CommandRecord {
 }
 
 export interface Store {
-  getBalloons(opts?: { active?: boolean }): Promise<BalloonRecord[]>;
+  /** lite: without the forecast (prediction) and soundings, the bulk of a record (for the fleet list). */
+  getBalloons(opts?: { active?: boolean; lite?: boolean }): Promise<BalloonRecord[]>;
   getBalloon(id: string): Promise<BalloonRecord | null>;
   saveBalloons(bs: BalloonRecord[]): Promise<void>;
   addTrack(points: TrackPoint[]): Promise<void>;

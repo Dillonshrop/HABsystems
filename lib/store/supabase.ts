@@ -118,9 +118,12 @@ async function all<T>(q: (from: number, to: number) => PromiseLike<{ data: T[] |
 
 export const supabaseStore: Store = {
   async getBalloons(opts) {
-    let q = sb().from("hab_balloons").select("*");
+    // The forecast paths are ~95 % of the table: the fleet list leaves them (and the soundings) behind.
+    let q = sb()
+      .from("hab_balloons")
+      .select(opts?.lite ? "id,status,launched_at,launch_site,params,state,power,last_packet,settings,updated_at" : "*");
     if (opts?.active) q = q.neq("status", "landed");
-    return (check(await q.order("id")) as BalloonRow[]).map(toRec);
+    return (check(await q.order("id")) as unknown as BalloonRow[]).map((r) => toRec(opts?.lite ? { ...r, prediction: null, soundings: [] } : r));
   },
   async getBalloon(id) {
     const r = check(await sb().from("hab_balloons").select("*").eq("id", id).maybeSingle()) as BalloonRow | null;

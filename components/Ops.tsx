@@ -183,16 +183,20 @@ export default function Ops() {
     if (!canCommand) setLaunching(false);
   }, [canCommand]);
 
-  const loadFleet = useCallback(async () => {
+  // first: the page's first load may take the CDN's copy (a few seconds old) so the map fills at once;
+  // every later load (packet-aligned polls, after a command) asks the function so it sees the newest tick.
+  const loadFleet = useCallback(async (first = false) => {
     try {
-      const r = await fetch("/api/fleet", { cache: "no-store" });
+      const r = await fetch(first ? "/api/fleet?cached=1" : "/api/fleet", { cache: "no-store" });
       if (!r.ok) throw new Error(`fleet ${r.status}`);
       const j = await r.json();
       noteTick(j);
       setFleet(j);
       setErr(null);
+      return j.now as number;
     } catch (e) {
       setErr((e as Error).message);
+      return null;
     }
   }, []);
 
@@ -227,8 +231,12 @@ export default function Ops() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     let alive = true;
+    let first = true;
     const run = async () => {
-      await loadFleet();
+      const at = await loadFleet(first);
+      // The cached first copy was older than a few seconds: get the live one straight away.
+      if (first && at != null && Date.now() - at > 8000) await loadFleet();
+      first = false;
       if (selectedRef.current) await loadDetail(selectedRef.current);
       if (multiRef.current.length) await loadMulti(multiRef.current);
       if (alive) timer = setTimeout(run, msToNextPacket());
