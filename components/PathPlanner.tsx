@@ -5,6 +5,7 @@ import type { BalloonDetail } from "@/lib/ui/types";
 import { WIND_DZ, WIND_TOP, type AltPoint, type PathPoint, type WindProfile } from "@/lib/store/types";
 import { altUnit, fmtAlt, fmtAltShort, fmtSpeed, toUserAlt, windDir, type Units } from "@/lib/ui/format";
 import { solarElevation } from "@/lib/sim/solar";
+import { planResumeAt } from "@/lib/sim/balloon";
 import { areaColor, hitsAlong, type Indexed } from "@/lib/ui/airspace";
 
 /**
@@ -22,6 +23,22 @@ import { areaColor, hitsAlong, type Indexed } from "@/lib/ui/airspace";
 
 type Mode = "view" | "plan" | "floor";
 const H = 3600_000;
+/** Plans hand back to autonomy this long after uplink unless the operator moves the AUTO marker. */
+const RESUME_H = 72;
+/** A [t, z] line cut off at time te (interpolated there). */
+function clipAt(pts: [number, number][], te: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (pts[i][0] <= te) {
+      out.push(pts[i]);
+      continue;
+    }
+    const a = pts[i - 1];
+    if (a) out.push([te, a[1] + ((te - a[0]) / Math.max(1, pts[i][0] - a[0])) * (pts[i][1] - a[1])]);
+    break;
+  }
+  return out;
+}
 
 interface Props {
   d: BalloonDetail;
@@ -82,6 +99,11 @@ export default function PathPlanner(p: Props) {
   const [liveTerrain, setLiveTerrain] = useState<{ floor: AltPoint[]; conflicts: AltPoint[]; peak: number } | null>(null);
   // The operator's decision on the mountainous-terrain banner: accepted = terrain avoidance off for this plan.
   const [terrainAccepted, setTerrainAccepted] = useState(false);
+  // When the draft plan ends and autonomy takes over again: 0 = not plotted (72 h after uplink, the default);
+  // + AUTO RESUME then a click on the graph plots it, and it can be dragged or removed.
+  const [resumeAt, setResumeAt] = useState(0);
+  const [dragResume, setDragResume] = useState(false);
+  const [placingResume, setPlacingResume] = useState(false);
 
   useEffect(() => setHorizon(String(horizonH)), [horizonH]);
   useEffect(() => {
@@ -115,6 +137,7 @@ export default function PathPlanner(p: Props) {
   const autoFloor = pred?.floor ?? [];
   const floor = d.floorOverride?.length ? d.floorOverride : autoFloor;
   const manualActive = d.state.plan?.source === "manual";
+  const activeResume = planResumeAt(d.state);
   const suggestions = (pred?.suggestions ?? []).filter((s) => (s.kind ?? "dips") === p.suggestKind);
   const hasFixed = (pred?.suggestions ?? []).some((s) => s.kind === "fixed");
 
@@ -151,6 +174,11 @@ export default function PathPlanner(p: Props) {
     let pts = base.filter(([t]) => t >= now - 5 * 60_000 && t <= t1);
     if (!pts.length || pts[0][0] > now + 60_000) pts = [[now, Math.round(d.state.alt)], ...pts];
     setDraft(pts.map(([t, z]) => [t, Math.round(z / 50) * 50]));
+    // Editing the active plan keeps a resume point the operator plotted (one before the 72 h default).
+    const cur = !from ? planResumeAt(d.state) : null;
+    const dflt = (d.state.plan?.points[0]?.[0] ?? now) + RESUME_H * H;
+    setResumeAt(cur && cur > now + 10 * 60_000 && cur < dflt - 30 * 60_000 ? cur : 0);
+    setPlacingResume(false);
     setMode("plan");
     setMsg(null);
   }
@@ -185,6 +213,14 @@ export default function PathPlanner(p: Props) {
     }
     if (drag !== null) return;
     const { px, py } = svgPoint(e);
+    if (placingResume && mode === "plan") {
+      const tr = Math.round(tOf(px) / (10 * 60_000)) * 10 * 60_000;
+      if (tr >= now + 10 * 60_000 && tr <= t1) {
+        setResumeAt(tr);
+        setPlacingResume(false);
+      }
+      return;
+    }
     const t = Math.round(tOf(px) / 60_000) * 60_000;
     if (t < now || t > t1) return;
     const z = Math.round(zOf(py) / 50) * 50;
@@ -195,6 +231,10 @@ export default function PathPlanner(p: Props) {
     const hp = svgPoint(e);
     if (hp.px >= ML && hp.px <= W - MR && hp.py >= MT && hp.py <= HGT - MB) setHover({ t: tOf(hp.px), z: zOf(hp.py) });
     else setHover(null);
+    if (dragResume) {
+      setResumeAt(Math.max(now + 10 * 60_000, Math.min(t1, Math.round(tOf(hp.px) / (10 * 60_000)) * 10 * 60_000)));
+      return;
+    }
     if (drag === null || !active) return;
     const { px, py } = hp;
     const next = [...active];
@@ -226,7 +266,7 @@ export default function PathPlanner(p: Props) {
   const terrainConflicts = origin === "manual" ? (liveTerrain?.conflicts ?? []) : [];
   const uplinkPlan = async (terrainRisk: boolean) => {
     const what = origin === "suggested" ? "Autonomous (suggested) plan" : terrainRisk ? "Manual plan (terrain avoidance OFF)" : "Manual plan";
-    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk }, `${what} queued for the next pass`)) setMode("view");
+    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk, resumeAt: resumeAt || undefined }, `${what} queued for the next pass`)) setMode("view");
   };
   // A manual line through mountainous terrain keeps terrain avoidance on unless the operator accepted the
   // crash risk on the terrain banner.
@@ -252,7 +292,7 @@ export default function PathPlanner(p: Props) {
         const r = await fetch(`/api/balloon/${d.id}/preview`, {
           method: "POST",
           headers: { "content-type": "application/json", "x-ops-token": token },
-          body: JSON.stringify({ type: "plan", points: draft, aggressive, source: origin }),
+          body: JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, resumeAt: resumeAt || undefined }),
           signal: ctl.signal,
         });
         if (r.ok) {
@@ -270,7 +310,7 @@ export default function PathPlanner(p: Props) {
       clearTimeout(id);
       ctl.abort();
     };
-  }, [mode, draft, aggressive, origin, d.id, token, p.canCommand, p.preview]);
+  }, [mode, draft, aggressive, origin, resumeAt, d.id, token, p.canCommand, p.preview]);
   const { onPreviewPath } = p;
   useEffect(() => onPreviewPath?.(mode === "plan" ? livePath : null), [livePath, mode, onPreviewPath]);
   const saveFloor = async () => {
@@ -342,6 +382,7 @@ export default function PathPlanner(p: Props) {
         <span className="callsign" style={{ fontSize: 15 }}>{p.preview ? "PRE-LAUNCH PREDICTION" : `PATH PLANNER · ${d.id}`}</span>
         <span className="k" style={{ textTransform: "none" }}>
           mode <b style={{ color: "var(--hi)" }}>{d.lastPacket?.mode ?? "—"}</b>
+          {activeResume != null && <span style={{ marginLeft: 6 }}>· autonomy resumes {new Date(activeResume).toISOString().slice(5, 16).replace("T", " ")}Z</span>}
           {manualActive && (d.state.plan?.terrainRisk ? <b style={{ color: "var(--red)", marginLeft: 6 }}>· terrain avoidance OFF</b> : <span style={{ marginLeft: 6 }}>· terrain avoidance on</span>)}
         </span>
         {!p.preview && p.canCommand && <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
@@ -403,6 +444,23 @@ export default function PathPlanner(p: Props) {
             <span className="k" style={{ textTransform: "none", color: origin === "suggested" ? "#7dff9a" : "#ffb86b" }} title={origin === "suggested" ? "Flown autonomously: lifted clear of the safe floor (weather, terrain), survival ballast on" : "Full authority over weather; terrain is still avoided unless you accept the crash risk when uplinking"}>
               {origin === "suggested" ? "AUTONOMOUS · weather avoidance" : "MANUAL · full authority"}
             </span>
+            {resumeAt ? (
+              <>
+                <span className="k" style={{ textTransform: "none", color: "#5fd37a" }} title="Drag the AUTO marker on the graph to move it">
+                  autonomy resumes {new Date(resumeAt).toISOString().slice(5, 16).replace("T", " ")}Z · T+{((resumeAt - now) / H).toFixed(1)}h
+                </span>
+                <button className="btn ghost" onClick={() => setResumeAt(0)} title="Remove the resume point: the plan hands back to autonomy 72 h after uplink">✕ AUTO RESUME</button>
+              </>
+            ) : (
+              <button
+                className={`btn${placingResume ? " primary" : ""}`}
+                onClick={() => setPlacingResume(!placingResume)}
+                title="Plot where the plan ends and autonomous flight takes over: click this, then click the graph at that time. Without it the plan hands back to autonomy 72 h after uplink."
+              >
+                {placingResume ? "CLICK THE GRAPH…" : "+ AUTO RESUME"}
+              </button>
+            )}
+            {!resumeAt && !placingResume && <span className="k" style={{ textTransform: "none" }}>autonomy resumes 72 h after uplink</span>}
             <span className="k" style={{ textTransform: "none", color: "#ff7ad9", minWidth: 92 }}>{liveBusy ? "previewing…" : livePath ? "preview ready" : ""}</span>
             <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
               <input type="checkbox" checked={aggressive} onChange={(e) => setAggressive(e.target.checked)} /> manoeuvre (aggressive)
@@ -448,11 +506,15 @@ export default function PathPlanner(p: Props) {
           viewBox={`0 0 ${W} ${HGT}`}
           width="100%"
           height={HGT}
-          style={{ display: "block", cursor: active ? "crosshair" : "default", touchAction: "none" }}
+          style={{ display: "block", cursor: placingResume && mode === "plan" ? "col-resize" : active ? "crosshair" : "default", touchAction: "none" }}
           onPointerMove={onMove}
-          onPointerUp={() => setTimeout(() => setDrag(null), 0)}
+          onPointerUp={() => setTimeout(() => {
+            setDrag(null);
+            setDragResume(false);
+          }, 0)}
           onPointerLeave={() => {
             setDrag(null);
+            setDragResume(false);
             setHover(null);
           }}
         >
@@ -525,7 +587,7 @@ export default function PathPlanner(p: Props) {
           {/* forecast + active plan + flown */}
           {forecast.length > 1 && <polyline points={poly(forecast)} fill="none" stroke="#e8eef3" strokeWidth={1.2} strokeDasharray="4 3" opacity={0.85} />}
           {activePlan.length > 0 && mode !== "plan" && (
-            <polyline points={poly(activePlan.length === 1 ? [activePlan[0], [t1, activePlan[0][1]]] : activePlan)} fill="none" stroke="#7fc8ff" strokeWidth={1} opacity={0.7} />
+            <polyline points={poly(clipAt(activePlan.length === 1 ? [activePlan[0], [t1, activePlan[0][1]]] : activePlan, activeResume ?? t1))} fill="none" stroke="#7fc8ff" strokeWidth={1} opacity={0.7} />
           )}
           {flown.length > 1 && <polyline points={poly(flown)} fill="none" stroke="#e9d23b" strokeWidth={2} />}
           {mode === "plan" && livePath && livePath.length > 1 && (
@@ -551,7 +613,7 @@ export default function PathPlanner(p: Props) {
           {active && active.length > 0 && (
             <>
               <polyline
-                points={poly(active.length === 1 ? [active[0], [t1, active[0][1]]] : [...active, [t1, active[active.length - 1][1]]])}
+                points={poly(mode === "plan" ? clipAt([...active, [t1, active[active.length - 1][1]]], resumeAt || t1) : active.length === 1 ? [active[0], [t1, active[0][1]]] : [...active, [t1, active[active.length - 1][1]]])}
                 fill="none"
                 stroke={mode === "floor" ? "#e05d5d" : "#5fd37a"}
                 strokeWidth={2}
@@ -579,6 +641,36 @@ export default function PathPlanner(p: Props) {
               ))}
             </>
           )}
+          {/* Where the plan ends and autonomy resumes: draggable while editing, shown on the active plan. */}
+          {(() => {
+            const rt = mode === "plan" ? resumeAt || null : mode === "view" ? activeResume : null;
+            if (rt == null || rt < t0 || (mode === "view" && rt > t1)) return null;
+            const past = rt > t1;
+            const rx = x(Math.min(rt, t1));
+            const edit = mode === "plan";
+            return (
+              <g>
+                <line x1={rx} x2={rx} y1={MT} y2={HGT - MB} stroke="#5fd37a" strokeWidth={edit ? 1.6 : 1.2} strokeDasharray="5 3" pointerEvents="none" />
+                <g
+                  style={{ cursor: edit ? "ew-resize" : "default" }}
+                  onPointerDown={(e) => {
+                    if (!edit) return;
+                    e.stopPropagation();
+                    (e.target as Element).setPointerCapture?.(e.pointerId);
+                    setDragResume(true);
+                  }}
+                >
+                  <rect x={rx - (past ? 62 : 31)} y={MT} width={62} height={15} rx={2} fill={dragResume ? "#5fd37a" : "#0a131c"} stroke="#5fd37a" strokeWidth={1} />
+                  <text x={rx - (past ? 31 : 0)} y={MT + 11} fill={dragResume ? "#0a131c" : "#5fd37a"} fontSize={9} textAnchor="middle" pointerEvents="none">
+                    {past ? "AUTO ▸" : "▸ AUTO"}
+                  </text>
+                  <title>
+                    {`Autonomy resumes ${new Date(rt).toISOString().slice(5, 16).replace("T", " ")}Z (T+${((rt - now) / H).toFixed(1)}h)${edit ? " · drag to move" : ""}`}
+                  </title>
+                </g>
+              </g>
+            );
+          })()}
         </svg>
       </div>
       <WindPanel
@@ -625,6 +717,7 @@ export default function PathPlanner(p: Props) {
         <span><i style={{ background: "#e9d23b" }} /> flown</span>
         <span><i style={{ background: "#e8eef3" }} /> forecast (HRRR→ECMWF)</span>
         <span><i style={{ background: "#7fc8ff" }} /> active plan</span>
+        <span><i style={{ background: "#5fd37a" }} /> ▸ AUTO: plan ends, autonomy resumes{mode === "plan" ? (resumeAt ? " (drag it)" : " (+ AUTO RESUME to plot)") : ""}</span>
         <span><i style={{ background: "#e05d5d" }} /> safe floor {d.floorOverride?.length ? "(operator)" : "(auto)"}</span>
         <span><i style={{ background: "#03070f", height: 8, border: "1px solid #22344a" }} /> local night</span>
         {mode === "plan" && <span><i style={{ background: "#ff7ad9" }} /> preview with this draft</span>}

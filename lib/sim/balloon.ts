@@ -100,6 +100,27 @@ export interface FlightPlan {
    * avoidance is off and the line is flown as drawn. Otherwise the plan is followed but the balloon
    * climbs over terrain where the line would take it under the terrain floor. */
   terrainRisk?: boolean;
+  /** Manual / suggested plans: when the plan ends and autonomous flight resumes (ms). Defaults to 72 h after
+   * the plan is applied; the operator can set it on the planner timeline. */
+  resumeAt?: number;
+}
+
+/** How long an uplinked plan runs before autonomy takes over again, unless the operator sets the point. */
+export const PLAN_RESUME_MS = 72 * 3600_000;
+
+/** When a manual / suggested plan hands back to autonomy (null: never, i.e. a hold). Plans uplinked before
+ * resume points existed end 72 h after their first point. */
+export function planResumeAt(s: Pick<BalloonState, "plan" | "hold">): number | null {
+  const pl = s.plan;
+  if (!pl || pl.source === "auto") return null;
+  if (pl.resumeAt != null) return pl.resumeAt;
+  return s.hold ? null : (pl.points[0]?.[0] ?? 0) + PLAN_RESUME_MS;
+}
+
+/** Back to autonomous flight once a manual or suggested plan reaches its resume point. */
+export function resumeIfDue(s: BalloonState) {
+  const at = planResumeAt(s);
+  if (at != null && s.t >= at && s.status !== "terminated" && s.status !== "landed") applyCommand(s, { type: "auto" });
 }
 
 export interface AutoConfig {
@@ -710,7 +731,7 @@ export type Command =
   | { type: "ballast"; grams: number }
   | { type: "hold"; altitude: number; band?: number; aggressive?: boolean }
   | { type: "release_hold" }
-  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean }
+  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean; resumeAt?: number }
   | { type: "auto"; soundings?: 0 | 1 | 2 | null; cruise?: number | null }
   | { type: "soundings"; perDay: 0 | 1 | 2 | null } // autonomous soundings per day; doesn't change the mode
   | { type: "terminate" };
@@ -744,6 +765,7 @@ export function applyCommand(s: BalloonState, c: Command) {
         aggressive: !!c.aggressive,
         source: c.source === "suggested" ? "suggested" : "manual",
         terrainRisk: c.source !== "suggested" && c.terrainRisk === true,
+        resumeAt: c.resumeAt != null && c.resumeAt > s.t ? c.resumeAt : s.t + PLAN_RESUME_MS,
       };
       if (s.auto) s.auto.enabled = false;
       s.holdClock = 30;

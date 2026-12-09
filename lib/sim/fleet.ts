@@ -1,6 +1,8 @@
 import { standardAtmosphere, envAt, type EnvColumn } from "./atmosphere";
 import {
   applyCommand,
+  resumeIfDue,
+  planResumeAt,
   DEFAULT_PARAMS,
   RADIOSONDE_NECK_LIFT,
   RADIOSONDE_PARAMS,
@@ -409,6 +411,7 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     s.floor = rec.floorOverride?.length
       ? floorFor(rec, s.t)
       : Math.max(floorFor(rec, s.t), bandFloor(safeFloor(col, s.ground, radar?.rate ?? 0), s.auto?.band), s.terrainFloor ?? 0);
+    resumeIfDue(s); // a manual / suggested plan that has reached its end hands back to autonomy
     runAutonomy(rec, s, col, horizonEnd);
 
     const seconds = (chunkEnd - s.t) / 1000;
@@ -622,6 +625,10 @@ async function predict(
   while (s.t < end && s.status !== "landed") {
     if (++steps % 200 === 0 && Date.now() > deadline) throw new Error("out of time (keeping the previous prediction)");
     while (queued.length && queued[0].deliverAt <= s.t) applyCommand(s, queued.shift()!.command);
+    if (s.plan && s.plan.source !== "auto" && s.t >= (planResumeAt(s) ?? Infinity)) {
+      resumeIfDue(s);
+      colAt = -Infinity; // build the autonomous plan straight away
+    }
     const vertical = inTransit(s);
     const refresh = vertical ? 2 * MIN : 10 * MIN;
     if (s.t - colAt >= refresh || !col) {
@@ -882,7 +889,9 @@ export function parseCommand(body: unknown): Command {
         .filter(([t, z]) => Number.isFinite(t) && Number.isFinite(z))
         .slice(0, 400);
       if (!points.length) throw new Error("the plan has no points");
+      const resumeAt = clampNum(b.resumeAt, now, now + 10 * 86400_000, NaN);
       return {
+        resumeAt: Number.isFinite(resumeAt) ? Math.round(resumeAt) : undefined,
         type: "plan",
         points,
         band: clampNum(b.band, 100, 5000, 800),
@@ -967,6 +976,7 @@ async function terrainCheck(path: PathPoint[], command: Command) {
   const conflicts: AltPoint[] = []; // [t, terrain floor] where the line is below it
   for (const q of path) {
     if (q[0] < plan.points[0][0]) continue;
+    if (command.resumeAt && q[0] >= command.resumeAt) break; // autonomy (with terrain avoidance) from there
     const f = ter.at(q[0]) + TERRAIN_CLEAR;
     if (planAlt(plan, q[0]) < f && (!conflicts.length || q[0] - conflicts[conflicts.length - 1][0] >= 10 * MIN)) conflicts.push([q[0], Math.round(f)]);
   }
