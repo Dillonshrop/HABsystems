@@ -449,6 +449,17 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
   return track;
 }
 
+// Each balloon's forecast is recomputed every 5 min in the tick (at once after a command, a status change
+// or a settings change). Every minute for every balloon rewrote megabytes a minute: the database's disk IO.
+export const FORECAST_EVERY_MS = 5 * MIN;
+
+/** Is this balloon's forecast due in the tick? forced: a command went up or its status changed this tick. */
+export function forecastDue(rec: BalloonRecord, now: number, forced = false) {
+  if (rec.state.status === "landed") return false;
+  if (forced || !rec.prediction || rec.params.latex) return true; // radiosondes: short, fast flights
+  return now - rec.prediction.computedAt >= FORECAST_EVERY_MS - 30_000;
+}
+
 /** Called every minute by the scheduler (and lazily by page requests). */
 export async function tick(now = Date.now()) {
   const store = getStore();
@@ -462,16 +473,33 @@ export async function tick(now = Date.now()) {
     const cmds = await store.getQueuedCommands(balloons.map((b) => b.id));
     const field = sharedField();
     const track: TrackPoint[] = [];
-    for (const b of balloons) track.push(...(await advanceBalloon(b, goal(b), field, cmds, deadline)));
+    const forced = new Set<string>();
+    const soundingsChanged = new Set<string>();
+    for (const b of balloons) {
+      const status = b.state.status;
+      const snd = JSON.stringify(b.soundings.at(-1) ?? null) + b.soundings.length;
+      track.push(...(await advanceBalloon(b, goal(b), field, cmds, deadline)));
+      if (b.state.status !== status) forced.add(b.id);
+      if (JSON.stringify(b.soundings.at(-1) ?? null) + b.soundings.length !== snd) soundingsChanged.add(b.id);
+    }
+    for (const c of cmds) if (c.status !== "queued") forced.add(c.balloonId);
     // Save the flight first: a slow forecast (cold wind cache after a deploy) must never cost the packets.
-    await store.saveBalloons(balloons);
+    // Only what changed: the flight for all, the soundings where a sounding ran; the forecast below.
+    await store.saveBalloons(balloons.filter((b) => !soundingsChanged.has(b.id)), { prediction: false, soundings: false });
+    await store.saveBalloons(balloons.filter((b) => soundingsChanged.has(b.id)), { prediction: false, soundings: true });
     await store.addTrack(track);
     await store.updateCommands(cmds.filter((c) => c.status !== "queued"));
     await store.setMeta("last_tick", Date.now());
-    // Fresh GFS forecast from every new packet, so the predicted track moves with the balloon. Hard stop
-    // well inside the 60 s function limit; a balloon whose forecast didn't finish keeps its previous one.
-    const predicted = await repredict(balloons, field, cmds, started + 48_000);
-    await store.saveBalloons(balloons);
+    // Fresh GFS forecast for the balloons that are due (oldest first, so they spread over the minutes). Hard
+    // stop well inside the 60 s function limit; a balloon whose forecast didn't finish keeps its previous one.
+    const t0 = Date.now();
+    const due = balloons
+      .filter((b) => forecastDue(b, t0, forced.has(b.id)))
+      .sort((a, b) => (a.prediction?.computedAt ?? 0) - (b.prediction?.computedAt ?? 0));
+    const before = new Map(due.map((b) => [b.id, b.prediction?.computedAt]));
+    const predicted = await repredict(due, field, cmds, started + 48_000);
+    // Only the balloons that got a new forecast (one that ran out of time keeps the saved one).
+    await store.saveBalloons(due.filter((b) => b.prediction?.computedAt !== before.get(b.id)), { prediction: true, soundings: false });
     return { skipped: false, advanced: balloons.length, predicted, points: track.length, nodesFetched: field.fetchedCount };
   } finally {
     await store.unlock("tick");

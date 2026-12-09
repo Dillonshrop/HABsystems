@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { WindNode } from "../wind/types";
-import type { BalloonRecord, CommandRecord, Store, TrackPoint } from "./types";
+import type { BalloonRecord, CommandRecord, SaveParts, Store, TrackPoint } from "./types";
 
 let client: SupabaseClient | null = null;
 
@@ -30,8 +30,8 @@ interface BalloonRow {
   state: BalloonRecord["state"];
   power: BalloonRecord["power"];
   last_packet: BalloonRecord["lastPacket"];
-  prediction: BalloonRecord["prediction"];
-  soundings: BalloonRecord["soundings"];
+  prediction?: BalloonRecord["prediction"];
+  soundings?: BalloonRecord["soundings"];
   settings?: { horizonH?: number; floorOverride?: BalloonRecord["floorOverride"] } | null;
   updated_at: string;
 }
@@ -44,27 +44,31 @@ const toRec = (r: BalloonRow): BalloonRecord => ({
   state: r.state,
   power: r.power,
   lastPacket: r.last_packet,
-  prediction: r.prediction,
+  prediction: r.prediction ?? null,
   soundings: r.soundings ?? [],
   horizonH: r.settings?.horizonH,
   floorOverride: r.settings?.floorOverride ?? null,
   updatedAt: ms(r.updated_at),
 });
 
-const toRow = (b: BalloonRecord): BalloonRow => ({
-  id: b.id,
-  status: b.state.status,
-  launched_at: iso(b.launchedAt),
-  launch_site: b.launchSite,
-  params: b.params,
-  state: b.state,
-  power: b.power,
-  last_packet: b.lastPacket,
-  prediction: b.prediction,
-  soundings: b.soundings,
-  settings: { horizonH: b.horizonH, floorOverride: b.floorOverride ?? null },
-  updated_at: iso(b.updatedAt),
-});
+/** The columns a save writes: the flight always (all the NOT NULL ones, so a bulk upsert works), the rest as asked. */
+export function toRow(b: BalloonRecord, parts: SaveParts = {}): BalloonRow {
+  const row: BalloonRow = {
+    id: b.id,
+    status: b.state.status,
+    launched_at: iso(b.launchedAt),
+    launch_site: b.launchSite,
+    params: b.params,
+    state: b.state,
+    power: b.power,
+    last_packet: b.lastPacket,
+    settings: { horizonH: b.horizonH, floorOverride: b.floorOverride ?? null },
+    updated_at: iso(b.updatedAt),
+  };
+  if (parts.prediction !== false) row.prediction = b.prediction;
+  if (parts.soundings !== false) row.soundings = b.soundings;
+  return row;
+}
 
 interface TrackRow {
   balloon_id: string;
@@ -129,8 +133,10 @@ export const supabaseStore: Store = {
     const r = check(await sb().from("hab_balloons").select("*").eq("id", id).maybeSingle()) as BalloonRow | null;
     return r ? toRec(r) : null;
   },
-  async saveBalloons(bs) {
-    if (bs.length) check(await sb().from("hab_balloons").upsert(bs.map(toRow)));
+  async saveBalloons(bs, parts) {
+    if (!bs.length) return;
+    // Rows in one upsert must share their columns (ON CONFLICT updates just those).
+    check(await sb().from("hab_balloons").upsert(bs.map((b) => toRow(b, parts))));
   },
   async addTrack(points) {
     if (!points.length) return;

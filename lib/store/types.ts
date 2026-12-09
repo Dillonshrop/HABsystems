@@ -155,11 +155,21 @@ export interface CommandRecord {
   executedAt: number | null;
 }
 
+/**
+ * Which of a balloon's bulky parts a save writes (all by default). The flight itself (state, power, packet,
+ * settings) is always written; the forecast (with its suggested flights) and the soundings only when they
+ * changed, so the minute tick doesn't rewrite megabytes of unchanged JSON (the database's disk IO budget).
+ */
+export interface SaveParts {
+  prediction?: boolean;
+  soundings?: boolean;
+}
+
 export interface Store {
   /** lite: without the forecast (prediction) and soundings, the bulk of a record (for the fleet list). */
   getBalloons(opts?: { active?: boolean; lite?: boolean }): Promise<BalloonRecord[]>;
   getBalloon(id: string): Promise<BalloonRecord | null>;
-  saveBalloons(bs: BalloonRecord[]): Promise<void>;
+  saveBalloons(bs: BalloonRecord[], parts?: SaveParts): Promise<void>;
   addTrack(points: TrackPoint[]): Promise<void>;
   getTrack(id: string, sinceMs: number, coarseOnly?: boolean): Promise<TrackPoint[]>;
   getCoarseTracks(ids: string[], sinceMs: number): Promise<TrackPoint[]>;
