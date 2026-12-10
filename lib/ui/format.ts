@@ -69,6 +69,14 @@ export const HEALTH_COLOR = { ok: "#3ddc6e", low: "#f2d43a", floor: "#ff4d4d" } 
 export function healthColor(h: "ok" | "low" | "floor" | null | undefined) {
   return h ? HEALTH_COLOR[h] : "#6b7682";
 }
+/** A balloon still in the air that hasn't been heard from for this long is hidden from the map. */
+export const SILENT_MS = 6 * 3600_000;
+/** Not heard from for 6 h or more while not landed (e.g. a flat battery). It comes back on the map as soon
+ * as it talks again (the battery charging back up, still aloft). */
+export function isSilent(b: { status: string; packetAt: number | null }, now: number) {
+  return b.status !== "landed" && b.packetAt != null && now - b.packetAt >= SILENT_MS;
+}
+
 export function healthText(b: { health?: "ok" | "low" | "floor" | null; batteryPct?: number; linkMin?: number }) {
   const link = b.linkMin && b.linkMin > 1 ? ` · talking every ${b.linkMin} min` : "";
   return b.health === "floor" ? `below its safe floor${link}` : b.health === "low" ? `battery ${b.batteryPct ?? "?"}%${link}` : b.health === "ok" ? `in service${link}` : "";

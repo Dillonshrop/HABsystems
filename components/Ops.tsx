@@ -6,7 +6,7 @@ import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { BalloonRecord, PathPoint } from "@/lib/store/types";
 import { indexAreas, type Area, type Indexed } from "@/lib/ui/airspace";
 import { liveDetail, liveFleet } from "@/lib/ui/live";
-import { ago, type Units } from "@/lib/ui/format";
+import { ago, isSilent, type Units } from "@/lib/ui/format";
 import MissionPanel from "./MissionPanel";
 import LaunchPanel from "./LaunchPanel";
 import MenuDrawer, { type MapStyle, type Site } from "./MenuDrawer";
@@ -288,8 +288,9 @@ export default function Ops() {
     if (selected) await loadDetail(selected);
   }, [loadFleet, loadDetail, selected]);
 
-  const active = fleet?.balloons.filter((b) => b.status !== "landed") ?? [];
+  const active = fleet?.balloons.filter((b) => b.status !== "landed" && !isSilent(b, fleet.now)) ?? [];
   const landed = fleet?.balloons.filter((b) => b.status === "landed") ?? [];
+  const silent = fleet?.balloons.filter((b) => isSilent(b, fleet.now)) ?? [];
   const startLaunch = () => {
     if (multiMode) setMulti(false);
     setMenuOpen(false);
@@ -426,7 +427,9 @@ export default function Ops() {
         <div className="mini">
           <button className="btn menu-btn" onClick={() => setMenuOpen(true)} aria-label="Menu">☰</button>
           <span className="callsign" style={{ fontSize: 16 }}>HAB OPS</span>
-          <span className="k">{active.length} aloft · {landed.length} landed</span>
+          <span className="k" title={silent.length ? `Not heard from for 6 h or more (hidden from the map until they talk again): ${silent.map((b) => b.id).join(", ")}` : undefined}>
+            {active.length} aloft · {landed.length} landed{silent.length ? ` · ${silent.length} silent` : ""}
+          </span>
           {err && <span className="err" style={{ margin: 0 }}>{err}</span>}
           {selected && !detail && <span className="k">loading {selected}…</span>}
         </div>

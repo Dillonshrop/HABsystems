@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
-import { fmtAltShort, healthColor, type Units } from "@/lib/ui/format";
+import { fmtAltShort, healthColor, isSilent, type Units } from "@/lib/ui/format";
 import { trackAt } from "@/lib/ui/live";
 import { multiAt, multiColor } from "./MultiPlanner";
 
@@ -251,6 +251,7 @@ export default function Globe3D(p: Props) {
       const landed = b.status === "landed";
       const sel = b.id === p.selected;
       if (landed && !sel && !p.showLanded) continue;
+      if (!sel && isSilent(b, p.fleet.now)) continue; // not heard from for 6 h: off the globe until it talks again
       const c = landed ? "#6b7682" : healthColor(b.health);
       const mi = p.multi?.ids.indexOf(b.id) ?? -1;
       g.add({

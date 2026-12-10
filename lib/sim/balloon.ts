@@ -117,6 +117,14 @@ export function planResumeAt(s: Pick<BalloonState, "plan" | "hold">): number | n
   return s.hold ? null : (pl.points[0]?.[0] ?? 0) + PLAN_RESUME_MS;
 }
 
+/** Planned termination reached: vent all remaining gas. */
+export function terminateIfDue(s: BalloonState) {
+  if (s.terminateAt != null && s.t >= s.terminateAt && s.status !== "terminated" && s.status !== "landed") {
+    s.terminateAt = null;
+    applyCommand(s, { type: "terminate" });
+  }
+}
+
 /** Back to autonomous flight once a manual or suggested plan reaches its resume point. */
 export function resumeIfDue(s: BalloonState) {
   const at = planResumeAt(s);
@@ -151,6 +159,9 @@ export interface BalloonState {
   ice?: number; // kg accreted ice / snow on the envelope
   water?: number; // kg liquid water on the envelope
   plan?: FlightPlan | null;
+  /** Planned termination (ms): at this time all remaining gas is vented and the balloon comes down. Set
+   * with a plan uplink (a new plan replaces or clears it); survives a hand-back to autonomy. */
+  terminateAt?: number | null;
   auto?: AutoConfig;
   floor?: number; // m, current safe altitude floor
   terrainFloor?: number; // m, highest terrain under the next ~90 min of track + clearance
@@ -498,10 +509,10 @@ function autopilot(s: BalloonState, p: BalloonParams, env: Env, sinElev: number,
   const canVent = (dv: number, urgent: boolean) =>
     since(s.lastVentAt) >= settle && (urgent || since(s.lastBallastAt) >= lockout) && !(since(s.lastVentAt) < 600 && responding(dv));
 
-  if (manual && Number.isFinite(terrain) && planAlt(plan, now) < terrain + 300) {
-    // Terrain evasion: where the operator's line runs under the terrain floor (highest ground over the
-    // next ~90 min + clearance), climb over it and hold clear, then rejoin the line once it is above the
-    // terrain again. Ballast only (never vent toward terrain), and the lockout doesn't apply.
+  if (manual && Number.isFinite(terrain) && planAlt(plan, now) < terrain + 300 && s.alt < terrain + 300) {
+    // Terrain evasion: below the terrain floor (highest ground over the next ~90 min + clearance) where the
+    // operator's line runs under it: climb to clearance. Ballast only, and the lockout doesn't apply. Once
+    // clear, the normal follower holds the balloon at the terrain floor, as close to the line as allowed.
     const above = s.alt - (terrain + 300);
     const want = above < 0 ? Math.min(3, Math.max(0.6, -above / 1000)) : 0;
     if (want - vzAvg > 0.25 && since(s.lastBallastAt) >= (aggr ? 45 : 90)) ballast(ballastFor(vzAvg, want));
@@ -510,7 +521,9 @@ function autopilot(s: BalloonState, p: BalloonParams, env: Env, sinElev: number,
 
   // Autonomous and suggested plans are lifted clear of the safe floor (forecast weather and the terrain
   // ahead) wherever the schedule would take them lower.
-  const clear = (z: number) => (manual ? z : Math.max(z, floor + 300));
+  // Manual plans keep authority over the weather floor; with terrain avoidance on they are lifted only to
+  // the terrain floor, so through those stretches the balloon hugs the floor, as close to the line as it may.
+  const clear = (z: number) => (manual ? (Number.isFinite(terrain) ? Math.max(z, terrain + 300) : z) : Math.max(z, floor + 300));
   const target = clear(smoothPlanAlt(plan, now));
   const slope = (clear(smoothPlanAlt(plan, now + 300_000)) - target) / 300;
   const err = s.alt - target;
@@ -731,7 +744,7 @@ export type Command =
   | { type: "ballast"; grams: number }
   | { type: "hold"; altitude: number; band?: number; aggressive?: boolean }
   | { type: "release_hold" }
-  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean; resumeAt?: number }
+  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean; resumeAt?: number; terminateAt?: number }
   | { type: "auto"; soundings?: 0 | 1 | 2 | null; cruise?: number | null }
   | { type: "soundings"; perDay: 0 | 1 | 2 | null } // autonomous soundings per day; doesn't change the mode
   | { type: "terminate" };
@@ -767,6 +780,7 @@ export function applyCommand(s: BalloonState, c: Command) {
         terrainRisk: c.source !== "suggested" && c.terrainRisk === true,
         resumeAt: c.resumeAt != null && c.resumeAt > s.t ? c.resumeAt : s.t + PLAN_RESUME_MS,
       };
+      s.terminateAt = c.terminateAt != null && c.terminateAt > s.t ? c.terminateAt : null;
       if (s.auto) s.auto.enabled = false;
       s.holdClock = 30;
       break;

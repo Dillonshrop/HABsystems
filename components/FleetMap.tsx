@@ -4,7 +4,7 @@ import L from "leaflet";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
-import { fmtAltShort, healthColor, healthText, unwrap, type Units } from "@/lib/ui/format";
+import { fmtAltShort, healthColor, healthText, isSilent, unwrap, type Units } from "@/lib/ui/format";
 import { framesAt, MercImageLayer, type ModelFrames, type ModelLayer } from "@/lib/ui/precip";
 import { activeAt, areaColor, type Indexed } from "@/lib/ui/airspace";
 import { trackAt } from "@/lib/ui/live";
@@ -434,6 +434,7 @@ export default function FleetMap(props: Props) {
       const sel = b.id === selected;
       const landed = b.status === "landed";
       if (landed && !sel && !props.showLanded) continue;
+      if (!sel && isSilent(b, fleet.now)) continue; // not heard from for 6 h: off the map until it talks again
       const drawTrack = sel ? !detail : !landed && props.showAllTracks;
       if (drawTrack) {
         L.polyline(unwrap(b.track), {

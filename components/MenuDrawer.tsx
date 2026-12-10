@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { FleetResponse } from "@/lib/ui/types";
-import { fmtAlt, fmtRate, STATUS_COLOR, type Units } from "@/lib/ui/format";
+import { fmtAlt, fmtRate, isSilent, STATUS_COLOR, type Units } from "@/lib/ui/format";
 
 export type MapStyle = "dark" | "hybrid";
 export interface Site {
@@ -85,18 +85,22 @@ export default function MenuDrawer(p: Props) {
 }
 
 function Fleet({ fleet, onSelect, units }: Props) {
-  const active = fleet?.balloons.filter((b) => b.status !== "landed") ?? [];
+  const now = fleet?.now ?? Date.now();
+  const active = fleet?.balloons.filter((b) => b.status !== "landed" && !isSilent(b, now)) ?? [];
+  const silent = fleet?.balloons.filter((b) => isSilent(b, now)) ?? [];
   const landed = fleet?.balloons.filter((b) => b.status === "landed") ?? [];
   return (
     <div>
-      <div className="k" style={{ marginBottom: 8 }}>{active.length} aloft · {landed.length} landed (shown 10 days)</div>
+      <div className="k" style={{ marginBottom: 8 }}>
+        {active.length} aloft · {landed.length} landed (shown 10 days){silent.length ? ` · ${silent.length} silent 6 h+ (off the map until heard from)` : ""}
+      </div>
       {!fleet && <div className="k">Loading…</div>}
       {fleet && fleet.balloons.length === 0 && <div style={{ color: "var(--dim)" }}>No balloons yet.</div>}
-      {[...active, ...landed].map((b) => (
+      {[...active, ...silent, ...landed].map((b) => (
         <button key={b.id} className="list-item" style={{ borderLeftColor: STATUS_COLOR[b.status] ?? "var(--line2)" }} onClick={() => onSelect(b.id)}>
           <div style={{ display: "flex", justifyContent: "space-between" }}>
             <span style={{ color: "var(--hi)" }}>{b.id}</span>
-            <span className="k">{b.status}</span>
+            <span className="k">{isSilent(b, now) ? `silent ${Math.floor((now - b.packetAt!) / 3600_000)} h` : b.status}</span>
           </div>
           <div className="k" style={{ textTransform: "none" }}>
             {fmtAlt(b.alt, units)} · {fmtRate(b.vz, units)} · ballast {(b.ballast * 1000).toFixed(0)} g
