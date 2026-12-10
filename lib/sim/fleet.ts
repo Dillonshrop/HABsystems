@@ -20,6 +20,7 @@ import { autoPlan, AUTO_BAND, bandFloor, clampCruise, seriesAt, soundingsPerDay,
 import { GAS, R_EARTH } from "./constants";
 import { solarElevation } from "./solar";
 import { FRESH_PACKET_MS, landingOf, presumedLanding } from "./landing";
+import { landingGuidance, zoneRadius, type WindSource } from "./guidance";
 import {
   getStore,
   FRAME_STATUS,
@@ -170,6 +171,7 @@ async function terrainAlong(path: PathPoint[]): Promise<{ hourly: AltPoint[]; gr
 function modeOf(s: BalloonState): NonNullable<Packet["mode"]> {
   if (s.status === "landed") return "landed";
   if (s.status === "terminated") return "terminated";
+  if (s.landing && (s.landing.phase === "approach" || s.landing.phase === "descent")) return "landing";
   if (s.plan?.source === "auto") return "auto";
   if (s.plan?.source === "suggested") return "suggested";
   if (s.plan) return s.plan.aggressive ? "maneuver" : s.plan.points.length === 1 ? "hold" : "plan";
@@ -355,6 +357,19 @@ function runAutonomy(rec: BalloonRecord, s: BalloonState, col: EnvColumn | null,
   s.plan = { points: ap.points, dips: ap.dips, band: AUTO_BAND, aggressive: false, source: "auto" };
 }
 
+// ---------------------------------------------------------------- landing-zone guidance
+
+/** Forecast winds and terrain for landing guidance, from the shared field and the terrain tiles. */
+function landingWinds(field: WindField): WindSource {
+  const model = PREDICTION_MODEL.id;
+  const opts = { model };
+  return {
+    ensure: (pts, t) => field.ensure(pts.flatMap((p) => field.keysFor("pred", p.lat, p.lon)), t, opts),
+    column: (lat, lon, t) => field.column("pred", lat, lon, t, model),
+    ground: async (pts) => (await groundAt(pts)).map((z) => (Number.isFinite(z) ? z : NaN)),
+  };
+}
+
 function stepWx(w: Wx): StepWx {
   return { precip: w.precip, phase: w.phase, lwc: w.lwc, rh: w.rh, inCloud: w.inCloud };
 }
@@ -423,6 +438,11 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
       : Math.max(floorFor(rec, s.t), bandFloor(safeFloor(col, s.ground, radar?.rate ?? 0), s.auto?.band), s.terrainFloor ?? 0);
     terminateIfDue(s); // a planned termination: vent all the gas
     resumeIfDue(s); // a manual / suggested plan that has reached its end hands back to autonomy
+    try {
+      await landingGuidance(s, landingWinds(field), true, !!rec.params.latex);
+    } catch (e) {
+      console.error(`landing guidance for ${rec.id}:`, (e as Error).message);
+    }
     runAutonomy(rec, s, col, horizonEnd);
 
     const seconds = (chunkEnd - s.t) / 1000;
@@ -700,6 +720,12 @@ async function predict(
     if (s.plan && s.plan.source !== "auto" && s.t >= (planResumeAt(s) ?? Infinity)) {
       resumeIfDue(s);
       colAt = -Infinity; // build the autonomous plan straight away
+    }
+    // Landing-zone guidance: the forecast flies the latest approach choice, then the descent and its checks.
+    if (s.landing && (s.landing.phase === "approach" || s.landing.phase === "descent")) {
+      const before = s.landing.phase;
+      await landingGuidance(s, landingWinds(field), false, !!rec.params.latex);
+      if (s.landing?.phase !== before) colAt = -Infinity;
     }
     const vertical = inTransit(s);
     const refresh = vertical ? 2 * MIN : 10 * MIN;
@@ -986,6 +1012,20 @@ export function parseCommand(body: unknown): Command {
       return { type: "soundings", perDay: soundingsArg(b.perDay) ?? null };
     case "terminate":
       return { type: "terminate" };
+    case "land": {
+      const raw = Array.isArray(b.zone) ? (b.zone as unknown[]) : [];
+      const zone = raw
+        .filter((p): p is unknown[] => Array.isArray(p) && p.length >= 2)
+        .map((p) => [clampNum(p[0], -85, 85, NaN), clampNum(p[1], -180, 180, NaN)] as [number, number])
+        .filter(([la, lo]) => Number.isFinite(la) && Number.isFinite(lo))
+        .map(([la, lo]) => [+la.toFixed(5), +lo.toFixed(5)] as [number, number])
+        .slice(0, 40);
+      if (zone.length < 3) throw new Error("a landing zone needs at least 3 points");
+      const r = zoneRadius(zone);
+      if (r < 300) throw new Error("the landing zone is too small (draw it at least ~600 m across)");
+      if (r > 500_000) throw new Error("the landing zone is too large");
+      return { type: "land", zone };
+    }
     default:
       throw new Error("unknown command type");
   }

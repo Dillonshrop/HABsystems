@@ -33,6 +33,11 @@ interface Props {
   launchMode: boolean;
   launchPoint: [number, number] | null;
   onPickLaunch: (p: [number, number]) => void;
+  /** Landing zone being drawn ([lat, lon]; null = not drawing): map clicks add corners. */
+  zoneDraft?: [number, number][] | null;
+  onZonePoint?: (p: [number, number]) => void;
+  /** The selected balloon's landing-zone guidance: zone, predicted touchdown, phase. */
+  landing?: import("@/lib/sim/guidance").LandingState | null;
   showSpaghetti: boolean;
   selectedSuggestion: string | null;
   onPickSuggestion: (id: string | null) => void;
@@ -136,8 +141,8 @@ export default function FleetMap(props: Props) {
   const cloudModel = useRef<MercImageLayer | null>(null);
   const [frames, setFrames] = useState<ModelFrames | null>(null);
   const [frameInfo, setFrameInfo] = useState<{ precip?: string; cloud?: string }>({});
-  const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion });
-  cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion };
+  const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion, zoneDrawing: false, onZonePoint: props.onZonePoint });
+  cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion, zoneDrawing: !!props.zoneDraft, onZonePoint: props.onZonePoint };
   const centered = useRef<string | null>(null);
   // Wind map: the grid for the view (whole columns, so the altitude slider needs no new request), drawn
   // as one altitude slice on a canvas in the weather pane.
@@ -272,7 +277,8 @@ export default function FleetMap(props: Props) {
     // Balloon markers don't bubble clicks, so a map click means empty space: pick a launch point, or deselect.
     m.on("dragstart", () => setFollow(null)); // panning by hand ends follow mode
     m.on("click", (e) => {
-      if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
+      if (cb.current.zoneDrawing) cb.current.onZonePoint?.([+e.latlng.lat.toFixed(5), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(5)]);
+      else if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
       else cb.current.onDeselect();
     });
     map.current = m;
@@ -283,8 +289,41 @@ export default function FleetMap(props: Props) {
   }, []);
 
   useEffect(() => {
-    if (el.current) el.current.style.cursor = launchMode ? "crosshair" : "";
-  }, [launchMode]);
+    if (el.current) el.current.style.cursor = launchMode || props.zoneDraft ? "crosshair" : "";
+  }, [launchMode, props.zoneDraft]);
+
+  // Landing zone: the polygon being drawn (dashed, with its corners), and the selected balloon's active zone
+  // with the predicted touchdown.
+  const zoneLayer = useRef<L.LayerGroup | null>(null);
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    if (!zoneLayer.current || !m.hasLayer(zoneLayer.current)) zoneLayer.current = L.layerGroup().addTo(m);
+    const g = zoneLayer.current;
+    g.clearLayers();
+    const draft = props.zoneDraft;
+    const Lz = props.landing;
+    const ORANGE = "#ff9f43";
+    if (draft) {
+      if (draft.length >= 2) L.polygon(draft, { color: ORANGE, weight: 2, dashArray: "6 4", fillOpacity: 0.12, interactive: false }).addTo(g);
+      draft.forEach((p, i) => L.circleMarker(p, { radius: i === 0 ? 5 : 4, color: ORANGE, weight: 2, fillColor: "#0c1622", fillOpacity: 1, interactive: false }).addTo(g));
+      return;
+    }
+    if (!Lz) return;
+    const col = Lz.phase === "waved_off" ? "#f2d43a" : Lz.phase === "landed" ? "#8a96a3" : ORANGE;
+    L.polygon(Lz.zone, { color: col, weight: 2, fillOpacity: 0.1, interactive: false })
+      .bindTooltip("landing zone", { className: "fc-tip", sticky: true })
+      .addTo(g);
+    if (Lz.predicted) {
+      const p: [number, number] = [Lz.predicted.lat, Lz.predicted.lon];
+      L.circleMarker(p, { radius: 6, color: col, weight: 2, fill: false, interactive: false }).addTo(g);
+      L.marker(p, {
+        icon: L.divIcon({ className: "", html: `<span class="lbl" style="color:${col}">${Lz.phase === "landed" ? "touchdown" : "predicted touchdown"}${Lz.predicted.miss > 0 ? ` · ${(Lz.predicted.miss / 1000).toFixed(1)} km out` : ""}</span>`, iconAnchor: [-9, 8] }),
+        keyboard: false,
+        interactive: false,
+      }).addTo(g);
+    }
+  }, [props.zoneDraft, props.landing]);
 
   // Basemap: Esri dark gray canvas (navy-tinted), or Esri World Imagery with the dark-gray canvas's
   // reference labels: soft place names and faint country lines, no bright borders or county lines.

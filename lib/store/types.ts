@@ -45,7 +45,7 @@ export interface Packet {
   cloudTop?: number; // m
   rh?: number; // %
   floor?: number; // m, safe floor in use
-  mode?: "auto" | "suggested" | "plan" | "maneuver" | "hold" | "free" | "terminated" | "landed";
+  mode?: "auto" | "suggested" | "plan" | "maneuver" | "hold" | "free" | "terminated" | "landed" | "landing";
   nextSounding?: number | null; // ms, synoptic time of the next planned dip
   linkMin?: number; // minutes between satcom passes at this packet
   nextPass?: number; // ms, when the balloon will next talk

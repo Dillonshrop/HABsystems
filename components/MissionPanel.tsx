@@ -42,6 +42,9 @@ interface Props {
   canCommand: boolean; // a verified command code is saved on this device
   replayT: number | null; // time being replayed in the flight history (null = live / not replaying)
   setReplayT: Dispatch<SetStateAction<number | null>>;
+  /** Landing zone being drawn on the map ([lat, lon] vertices; null = not drawing). */
+  zoneDraft: [number, number][] | null;
+  setZoneDraft: (z: [number, number][] | null) => void;
 }
 
 export default function MissionPanel(props: Props) {
@@ -76,6 +79,8 @@ export default function MissionPanel(props: Props) {
           setPlannerOpen={props.setPlannerOpen}
           showSpaghetti={props.showSpaghetti}
           setShowSpaghetti={props.setShowSpaghetti}
+          zoneDraft={props.zoneDraft}
+          setZoneDraft={props.setZoneDraft}
         />
       )}
     </div>
@@ -487,6 +492,8 @@ function CommandDesk({
   setPlannerOpen,
   showSpaghetti,
   setShowSpaghetti,
+  zoneDraft,
+  setZoneDraft,
 }: {
   d: BalloonDetail;
   units: Units;
@@ -498,6 +505,8 @@ function CommandDesk({
   setPlannerOpen: (v: boolean) => void;
   showSpaghetti: boolean;
   setShowSpaghetti: (v: boolean) => void;
+  zoneDraft: [number, number][] | null;
+  setZoneDraft: (z: [number, number][] | null) => void;
 }) {
   const [vent, setVent] = useState("30");
   const [aggr, setAggr] = useState(false);
@@ -589,6 +598,8 @@ function CommandDesk({
           {d.lastPacket?.mode === "auto" ? "UPDATE" : "RESUME"}
         </button>
       </div>
+
+      <LandingDesk d={d} units={units} busy={busy} landed={landed} zoneDraft={zoneDraft} setZoneDraft={setZoneDraft} send={send} />
 
       <div className="k" style={{ margin: "10px 0 4px" }}>Quick command</div>
       <div className="grid2" style={{ marginBottom: 6 }}>
@@ -722,5 +733,94 @@ function describe(c: BalloonDetail["commands"][number]["command"], units: Units)
       return `SOUNDINGS ${c.perDay == null ? "AUTO" : `${c.perDay}/day`}`;
     case "terminate":
       return "TERMINATE";
+    case "land":
+      return `LAND IN ZONE · ${c.zone.length} pts`;
   }
+}
+
+const PHASE_TEXT: Record<string, string> = { approach: "APPROACH", descent: "FINAL DESCENT", waved_off: "WAVED OFF · HOLDING", landed: "LANDED" };
+
+/**
+ * Landing zone: draw a polygon on the map (click to add corners), uplink it, and follow the guidance:
+ * approach altitude, planned descent, predicted touchdown, wave-off.
+ */
+function LandingDesk({
+  d,
+  units,
+  busy,
+  landed,
+  zoneDraft,
+  setZoneDraft,
+  send,
+}: {
+  d: BalloonDetail;
+  units: Units;
+  busy: boolean;
+  landed: boolean;
+  zoneDraft: [number, number][] | null;
+  setZoneDraft: (z: [number, number][] | null) => void;
+  send: (body: unknown, label: string) => Promise<void>;
+}) {
+  const L = d.state.landing;
+  const active = L && (L.phase === "approach" || L.phase === "descent");
+  const pending = d.commands.some((c) => c.status === "queued" && c.command.type === "land");
+  return (
+    <div style={{ margin: "10px 0" }}>
+      <div className="k" style={{ margin: "0 0 4px" }}>Landing zone</div>
+      {L && !zoneDraft && (
+        <div className="row" style={{ flexDirection: "column", alignItems: "stretch", gap: 2, marginBottom: 6 }}>
+          <span style={{ color: L.phase === "waved_off" ? "#f2d43a" : L.phase === "landed" ? "var(--dim)" : "#ff9f43" }}>
+            {PHASE_TEXT[L.phase] ?? L.phase}
+            {L.cruise != null && L.phase === "approach" ? ` · cruise ${fmtAlt(L.cruise, units)}` : ""}
+            {L.descentAt != null && L.phase === "approach" ? ` · descent ${new Date(L.descentAt).toISOString().slice(5, 16).replace("T", " ")}Z` : ""}
+          </span>
+          <span className="k" style={{ textTransform: "none" }}>{L.note}</span>
+          {L.predicted && (
+            <span className="k" style={{ textTransform: "none" }}>
+              touchdown {L.predicted.miss > 0 ? `${(L.predicted.miss / 1000).toFixed(1)} km outside` : "inside the zone"} · {new Date(L.predicted.t).toISOString().slice(5, 16).replace("T", " ")}Z
+            </span>
+          )}
+        </div>
+      )}
+      {zoneDraft ? (
+        <>
+          <div className="k" style={{ textTransform: "none", marginBottom: 4 }}>
+            Click the map to add corners ({zoneDraft.length} so far, at least 3).
+          </div>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button
+              className="btn primary"
+              style={{ flex: 1 }}
+              disabled={busy || zoneDraft.length < 3}
+              onClick={async () => {
+                await send({ type: "land", zone: zoneDraft }, "Landing zone");
+                setZoneDraft(null);
+              }}
+            >
+              UPLINK LANDING
+            </button>
+            <button className="btn" disabled={!zoneDraft.length} onClick={() => setZoneDraft(zoneDraft.slice(0, -1))}>UNDO</button>
+            <button className="btn ghost" onClick={() => setZoneDraft(null)}>cancel</button>
+          </div>
+        </>
+      ) : (
+        <div style={{ display: "flex", gap: 4 }}>
+          <button
+            className="btn"
+            style={{ flex: 1 }}
+            disabled={busy || landed || pending}
+            title="Draw a polygon on the map; the balloon steers with the winds to land inside it (or as close as it can), and waves off if the final descent is obviously going to miss"
+            onClick={() => setZoneDraft([])}
+          >
+            {L && L.phase !== "landed" ? "NEW LANDING ZONE" : "DRAW LANDING ZONE"}
+          </button>
+          {active && (
+            <button className="btn ghost" disabled={busy} onClick={() => send({ type: "auto" }, "Landing cancelled: autonomous flight")} title="Stop the landing and resume autonomous flight">
+              cancel landing
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
