@@ -533,17 +533,34 @@ const pp = (t: number, lat: number, lon: number, z: number): PathPoint => [t, +l
 /** Safe floor along a path, hourly, from the GFS column and terrain; smoothed with a ±1 h max. */
 async function floorAlong(path: PathPoint[], field: WindField, model: string): Promise<{ floor: AltPoint[]; winds: WindProfile[]; terrain: AltPoint[] }> {
   if (!path.length) return { floor: [], winds: [], terrain: [] };
-  const pts: PathPoint[] = [];
-  for (let t = path[0][0]; t <= path[path.length - 1][0]; t += H) {
-    const i = path.findIndex((p) => p[0] >= t);
-    pts.push(path[Math.max(0, i)]);
-  }
+  const pts = hourlyAlong(path);
   // Ground for the floor is the highest terrain ahead (look-ahead window), not just the point below.
   const ter = await terrainAlong(path);
   const ground = pts.map((p) => ter.at(p[0]));
   const cols = pts.map((p) => field.column("pred", p[1], p[2], p[0], model));
   const raw = pts.map((_, i) => safeFloor(cols[i], ground[i]));
   const floor = pts.map((p, i) => [p[0], Math.max(raw[i], raw[i - 1] ?? 0, raw[i + 1] ?? 0)] as AltPoint);
+  return { floor, winds: windProfiles(pts, cols), terrain: ter.hourly };
+}
+
+/** Hourly points along a path (the first point at or after each hour). */
+function hourlyAlong(path: PathPoint[]): PathPoint[] {
+  const pts: PathPoint[] = [];
+  for (let t = path[0][0]; t <= path[path.length - 1][0]; t += H) {
+    const i = path.findIndex((p) => p[0] >= t);
+    pts.push(path[Math.max(0, i)]);
+  }
+  return pts;
+}
+
+/** Forecast wind profiles (the planner's wind panel) at hourly points along a path, from columns already loaded. */
+function windsAlong(path: PathPoint[], field: WindField, model: string): WindProfile[] {
+  if (!path.length) return [];
+  const pts = hourlyAlong(path);
+  return windProfiles(pts, pts.map((p) => field.column("pred", p[1], p[2], p[0], model)));
+}
+
+function windProfiles(pts: PathPoint[], cols: (EnvColumn | null)[]): WindProfile[] {
   const r1 = (x: number) => Math.round(x * 10) / 10;
   const winds: WindProfile[] = [];
   pts.forEach((p, i) => {
@@ -558,7 +575,7 @@ async function floorAlong(path: PathPoint[], field: WindField, model: string): P
     }
     winds.push({ t: p[0], lat: r1(p[1]), lon: r1(p[2]), u, v });
   });
-  return { floor, winds, terrain: ter.hourly };
+  return winds;
 }
 
 /**
@@ -1068,7 +1085,13 @@ export async function previewPlan(id: string, command: Command, signal?: AbortSi
   const p = await predict(rec, sharedField(), [...queued, draft], gfsRun, "never", true, Infinity, { from: fromSnap, snaps, signal });
   previewSims.set(id, { key, command, snaps, path: p.path });
   if (previewSims.size > 20) previewSims.delete(previewSims.keys().next().value!);
-  return { path: p.path, computedAt: p.computedAt, resumedAt: fromSnap?.snap.t ?? null, terrain: () => terrainCheck(p.path, command) };
+  return {
+    path: p.path,
+    computedAt: p.computedAt,
+    resumedAt: fromSnap?.snap.t ?? null,
+    winds: () => windsAlong(p.path, sharedField(), PREDICTION_MODEL.id),
+    terrain: () => terrainCheck(p.path, command),
+  };
 }
 /**
  * Where an operator's line runs under the terrain floor along the previewed path: the planner warns about

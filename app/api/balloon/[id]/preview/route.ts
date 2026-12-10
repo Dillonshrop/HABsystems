@@ -7,8 +7,8 @@ export const maxDuration = 60;
 
 /**
  * Planner live preview: forecast path if this draft plan were uplinked now. Body: a plan command.
- * Answers in NDJSON so the path shows as soon as it is flown: line 1 {path, computedAt}, line 2 {terrain}
- * (the terrain check along it). A request the planner has dropped (a newer edit) stops computing.
+ * Answers in NDJSON so the path shows as soon as it is flown: line 1 {path, computedAt}, line 2 {winds}
+ * (wind profiles along it, for the wind panel), line 3 {terrain} (the terrain check along it). A request the planner has dropped (a newer edit) stops computing.
  */
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   if (!opsAuthorized(req)) return denied();
@@ -25,6 +25,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const body = new ReadableStream({
     async start(ctl) {
       ctl.enqueue(enc.encode(JSON.stringify({ path: res.path, computedAt: res.computedAt, resumedAt: res.resumedAt }) + "\n"));
+      try {
+        ctl.enqueue(enc.encode(JSON.stringify({ winds: res.winds() }) + "\n"));
+      } catch {
+        /* no winds: the panel keeps the forecast's */
+      }
       try {
         ctl.enqueue(enc.encode(JSON.stringify({ terrain: await res.terrain() }) + "\n"));
       } catch (e) {

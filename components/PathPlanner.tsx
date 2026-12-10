@@ -94,6 +94,7 @@ export default function PathPlanner(p: Props) {
   // avoidance even after edits; a line drawn with NEW PATH (or an edited manual plan) is manual.
   const [origin, setOrigin] = useState<"manual" | "suggested">("manual");
   const [livePath, setLivePath] = useState<PathPoint[] | null>(null);
+  const [liveWinds, setLiveWinds] = useState<WindProfile[] | null>(null);
   const [liveBusy, setLiveBusy] = useState(false);
   // Terrain along the previewed draft: the terrain floor, and where the line runs under it.
   const [liveTerrain, setLiveTerrain] = useState<{ floor: AltPoint[]; conflicts: AltPoint[]; peak: number } | null>(null);
@@ -137,6 +138,11 @@ export default function PathPlanner(p: Props) {
 
   const flown: AltPoint[] = useMemo(() => d.track.filter((q) => q[0] >= t0).map((q) => [q[0], q[3]]), [d.track, t0]);
   const forecast: AltPoint[] = useMemo(() => (pred?.path ?? []).map((q) => [q[0], q[3]]), [pred]);
+  // Editing a plan: the wind panel follows the draft's preview (where the balloon would be), not the forecast.
+  const showLive = mode === "plan" && !!livePath && !!liveWinds?.length;
+  const windSrc = showLive ? liveWinds! : (pred?.winds ?? []);
+  const liveAlt: AltPoint[] = useMemo(() => (livePath ?? []).map((q) => [q[0], q[3]]), [livePath]);
+  const windAlt = showLive ? liveAlt : forecast;
   const activePlan = d.state.plan?.points ?? [];
   const autoFloor = pred?.floor ?? [];
   const floor = d.floorOverride?.length ? d.floorOverride : autoFloor;
@@ -335,6 +341,7 @@ export default function PathPlanner(p: Props) {
             const line = JSON.parse(buf.slice(0, i));
             buf = buf.slice(i + 1);
             const current = live.current.want === body;
+            if (line.winds) setLiveWinds(line.winds);
             if (line.path) {
               setLivePath(line.path);
               if (current) setLiveBusy(false);
@@ -363,6 +370,7 @@ export default function PathPlanner(p: Props) {
       live.current.ctl?.abort();
       live.current.want = live.current.sent = null;
       setLivePath(null);
+      setLiveWinds(null);
       setLiveTerrain(null);
       return;
     }
@@ -790,9 +798,10 @@ export default function PathPlanner(p: Props) {
         </svg>
       </div>
       <WindPanel
-        winds={pred?.winds ?? []}
+        winds={windSrc}
         t={hover?.t ?? scrubT ?? now}
-        z={hover?.z ?? interpAt(forecast, hover?.t ?? scrubT ?? now)}
+        z={hover?.z ?? interpAt(windAlt, hover?.t ?? scrubT ?? now)}
+        what={showLive ? "preview" : "forecast"}
         hovering={!!hover}
         now={now}
         units={units}
@@ -878,6 +887,7 @@ function interpAt(s: AltPoint[], t: number) {
  */
 function WindPanel(p: {
   winds: WindProfile[];
+  what?: "forecast" | "preview";
   t: number;
   z: number;
   hovering: boolean;
@@ -951,8 +961,10 @@ function WindPanel(p: {
         <text x={8} y={y(zc) < 80 ? y(zc) + 27 : y(zc) - 31}>{fmtSpeed(spd, units)} from {String(from).padStart(3, "0")}°</text>
         <text x={8} y={y(zc) < 80 ? y(zc) + 40 : y(zc) - 18} fill="#9fb0bf">
           toward {String(to).padStart(3, "0")}° · T+{((prof.t - p.now) / H).toFixed(0)}h
+          {p.what === "preview" && <tspan fill="#ff7ad9"> · preview</tspan>}
         </text>
       </g>
+      <text x={PW / 2} y={HGT - 20} fill={p.what === "preview" ? "#ff7ad9" : "#9fb0bf"} fontSize={8} textAnchor="middle" opacity={0.85}>{p.what === "preview" ? "along preview with this draft" : "along forecast"} · {prof.lat.toFixed(1)}, {prof.lon.toFixed(1)}</text>
       <text x={X0} y={HGT - 8} fill="#5a7bff" fontSize={8}>speed 0–{fmtSpeed(maxSpd, units)}</text>
       <text x={X1} y={HGT - 8} fill="#e9a23b" fontSize={8} textAnchor="end">dir 0–360°</text>
     </svg>
