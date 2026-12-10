@@ -13,6 +13,7 @@ export interface FleetBalloon {
   linkMin?: number; // minutes between satcom passes
   launchedAt: number;
   packetAt: number | null;
+  presumed?: boolean; // shown landed: silent a day and forecast (when last heard) to be on the ground by now
   landedAt: number | null;
   track: [number, number][];
   frames?: [number, number, number, number, number][]; // radiosondes: t, lat, lon, alt, vz each second

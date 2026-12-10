@@ -162,6 +162,8 @@ export interface BalloonState {
   /** Planned termination (ms): at this time all remaining gas is vented and the balloon comes down. Set
    * with a plan uplink (a new plan replaces or clears it); survives a hand-back to autonomy. */
   terminateAt?: number | null;
+  /** Touchdown in the last forecast made while the ground was hearing the balloon (presumed-landed check). */
+  predLanding?: { t: number; lat: number; lon: number } | null;
   auto?: AutoConfig;
   floor?: number; // m, current safe altitude floor
   terrainFloor?: number; // m, highest terrain under the next ~90 min of track + clearance

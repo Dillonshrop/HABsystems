@@ -19,6 +19,7 @@ import {
 import { autoPlan, AUTO_BAND, bandFloor, clampCruise, seriesAt, soundingsPerDay, STRAT_BALLAST, STRAT_BAND, STRAT_PARAMS, type Series } from "./autonomy";
 import { GAS, R_EARTH } from "./constants";
 import { solarElevation } from "./solar";
+import { FRESH_PACKET_MS, landingOf, presumedLanding } from "./landing";
 import {
   getStore,
   FRAME_STATUS,
@@ -757,6 +758,8 @@ async function repredict(
     if (Date.now() > deadline) break;
     try {
       r.prediction = await predict(r, field, queued, runs[PRED_RUN_MODEL] ?? null, withSuggestions, false, deadline);
+      // What the ground expects from here: kept only from forecasts made while it was hearing the balloon.
+      if (r.lastPacket && Date.now() - r.lastPacket.t < FRESH_PACKET_MS) r.state.predLanding = landingOf(r.prediction.path, r.prediction.horizonH);
       n++;
     } catch (e) {
       console.error(`prediction failed for ${r.id}:`, (e as Error).message);
@@ -1242,7 +1245,11 @@ export async function fleetView() {
     store.getMeta<number>("last_weather"),
     store.getMeta<Record<string, number>>("model_runs"),
   ]);
+  // Silent a day and forecast (when last heard) to be down by now: presumed landed there.
+  const presumed = new Map(all.map((b) => [b.id, presumedLanding(b.lastPacket?.status ?? b.state.status, b.lastPacket?.t ?? null, b.state.predLanding, now)] as const));
   const balloons = all.filter((b) => {
+    const pl = presumed.get(b.id);
+    if (pl) return now - pl.t < LANDED_RETENTION_MS;
     if (b.state.status !== "landed") return true;
     const landedAt = b.state.landedAt ?? b.lastPacket?.t ?? b.updatedAt;
     return now - landedAt < LANDED_RETENTION_MS;
@@ -1273,6 +1280,27 @@ export async function fleetView() {
       const floor = pk?.floor ?? b.state.floor;
       // Marker colour: red below the safe floor (not during the launch climb, which starts below it),
       // yellow on a low battery (< 20 %: talking less), green otherwise.
+      const pl = presumed.get(b.id);
+      if (pl) {
+        tr.push([+pl.lat.toFixed(3), +pl.lon.toFixed(3)]);
+        return {
+          id: b.id,
+          status: "landed",
+          presumed: true,
+          lat: pl.lat,
+          lon: pl.lon,
+          alt: 0,
+          vz: 0,
+          batteryPct: Math.round(batteryPct),
+          health: null,
+          linkMin: pk?.linkMin ?? 1,
+          ballast: b.lastPacket?.ballast ?? b.state.ballast,
+          launchedAt: b.launchedAt,
+          packetAt: b.lastPacket?.t ?? null,
+          landedAt: pl.t,
+          track: tr,
+        };
+      }
       const health: "ok" | "low" | "floor" | null =
         status === "landed" || status === "terminated" ? null : status !== "ascending" && floor != null && alt < floor ? "floor" : batteryPct < LINK_SAVE_PCT ? "low" : "ok";
       return {

@@ -456,7 +456,7 @@ export default function FleetMap(props: Props) {
         fillOpacity: 1,
         bubblingMouseEvents: false,
       })
-        .bindTooltip(`${b.id} · ${landed ? "landed" : healthText(b)}`, { className: "fc-tip", direction: "top", offset: [0, -6] })
+        .bindTooltip(`${b.id} · ${b.presumed ? "presumed landed: silent a day, forecast to be down here" : landed ? "landed" : healthText(b)}`, { className: "fc-tip", direction: "top", offset: [0, -6] })
         .on("click", () => cb.current.onSelect(b.id))
         .on("dblclick", (e) => {
           L.DomEvent.stop(e);
@@ -465,7 +465,7 @@ export default function FleetMap(props: Props) {
         })
         .addTo(g);
       L.marker([b.lat, endLon], {
-        icon: L.divIcon({ className: "", html: `<span class="lbl${sel ? " sel" : landed ? " landed" : ""}">${b.id}${landed ? " · LANDED" : ""}</span>`, iconAnchor: [-8, 8] }),
+        icon: L.divIcon({ className: "", html: `<span class="lbl${sel ? " sel" : landed ? " landed" : ""}">${b.id}${b.presumed ? " · LANDED?" : landed ? " · LANDED" : ""}</span>`, iconAnchor: [-8, 8] }),
         keyboard: false,
       })
         .on("click", () => cb.current.onSelect(b.id))

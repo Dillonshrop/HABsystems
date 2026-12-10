@@ -100,7 +100,7 @@ function Fleet({ fleet, onSelect, units }: Props) {
         <button key={b.id} className="list-item" style={{ borderLeftColor: STATUS_COLOR[b.status] ?? "var(--line2)" }} onClick={() => onSelect(b.id)}>
           <div style={{ display: "flex", justifyContent: "space-between" }}>
             <span style={{ color: "var(--hi)" }}>{b.id}</span>
-            <span className="k">{isSilent(b, now) ? `silent ${Math.floor((now - b.packetAt!) / 3600_000)} h` : b.status}</span>
+            <span className="k">{isSilent(b, now) ? `silent ${Math.floor((now - b.packetAt!) / 3600_000)} h` : b.presumed ? "landed (presumed)" : b.status}</span>
           </div>
           <div className="k" style={{ textTransform: "none" }}>
             {fmtAlt(b.alt, units)} · {fmtRate(b.vz, units)} · ballast {(b.ballast * 1000).toFixed(0)} g
