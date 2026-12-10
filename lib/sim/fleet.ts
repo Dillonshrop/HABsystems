@@ -644,6 +644,7 @@ async function predict(
   withSuggestions: boolean | "never",
   pathOnly = false, // planner live preview: skip the floor/wind profiles (terrain lookups along the path)
   deadline = Infinity, // give up (keeping the previous prediction) past this time
+  inc?: Incremental, // planner live preview: resume from a snapshot, and record snapshots along the way
 ): Promise<Prediction> {
   const model = PREDICTION_MODEL.id;
   // Forecast nodes are refetched every other ECMWF run (12 h): halves Open-Meteo usage for a few hours' staleness.
@@ -652,16 +653,27 @@ async function predict(
   const start = rec.state.t;
   const end = start + horizonH * H;
 
-  const s: BalloonState = structuredClone(rec.state);
-  const queued = cmds.filter((c) => c.balloonId === rec.id && c.status === "queued").sort((a, b) => a.deliverAt - b.deliverAt);
-  const path: PathPoint[] = [pp(s.t, s.lat, s.lon, s.alt)];
-  let col: EnvColumn | null = null;
-  let colAt = -Infinity;
-  let lastOut = s.t;
-  let w: StepWx | null = null;
+  const from = inc?.from;
+  const s: BalloonState = structuredClone(from ? from.snap.s : rec.state);
+  if (from) from.patch(s);
+  const queued = from ? [] : cmds.filter((c) => c.balloonId === rec.id && c.status === "queued").sort((a, b) => a.deliverAt - b.deliverAt);
+  const path: PathPoint[] = from ? from.path.slice(0, from.snap.pathLen) : [pp(s.t, s.lat, s.lon, s.alt)];
+  let col: EnvColumn | null = from ? from.snap.col : null;
+  let colAt = from ? from.snap.colAt : -Infinity;
+  let lastOut = from ? from.snap.lastOut : s.t;
+  let w: StepWx | null = from ? from.snap.w : null;
+  let lastSnap = from ? from.snap.t : -Infinity;
   let steps = 0;
   while (s.t < end && s.status !== "landed") {
-    if (++steps % 200 === 0 && Date.now() > deadline) throw new Error("out of time (keeping the previous prediction)");
+    if (++steps % 200 === 0) {
+      if (inc?.signal?.aborted) throw new Error("preview superseded");
+      if (Date.now() > deadline) throw new Error("out of time (keeping the previous prediction)");
+    }
+    // Snapshots for the next live preview (once every queued command, the draft included, has gone up).
+    if (inc && !queued.length && s.t - lastSnap >= SNAP_EVERY) {
+      inc.snaps.push({ t: s.t, s: structuredClone(s), col, colAt, lastOut, w, pathLen: path.length });
+      lastSnap = s.t;
+    }
     while (queued.length && queued[0].deliverAt <= s.t) applyCommand(s, queued.shift()!.command);
     if (s.terminateAt != null && s.t >= s.terminateAt) {
       terminateIfDue(s);
@@ -983,10 +995,26 @@ export async function queueCommand(id: string, command: Command) {
  * What-if forecast for a draft plan (planner live preview): the balloon's current state with the draft
  * uplinked at the next pass, after anything already queued. Nothing is stored.
  */
-export async function previewPlan(id: string, command: Command) {
+/**
+ * Planner opening: get the balloon, its queue, the forecast winds along its current forecast and the terrain
+ * under it into this instance, so the first live preview does not wait on them.
+ */
+export async function previewWarm(id: string) {
+  const base = await previewBaseFor(id);
+  const path = base.rec.prediction?.path ?? [];
+  const field = sharedField();
+  const pts: PathPoint[] = [];
+  for (const q of path) if (!pts.length || q[0] - pts[pts.length - 1][0] >= H) pts.push(q);
+  await Promise.all([
+    ...pts.map((q) => field.ensure(field.keysFor("pred", q[1], q[2]), q[0], { model: PREDICTION_MODEL.id }).catch(() => {})),
+    terrainAlong(path).catch(() => {}),
+  ]);
+}
+
+/** Edits arrive a few a second: reuse the balloon, its queue and the model runs for a few seconds. */
+async function previewBaseFor(id: string) {
   const store = getStore();
   const now = Date.now();
-  // Edits arrive a few a second: reuse the balloon, its queue and the model runs for a few seconds.
   let base = previewBase.get(id);
   if (!base || now - base.at > 10_000) {
     const [rec, cmds, runs] = await Promise.all([store.getBalloon(id), store.getQueuedCommands([id]), store.getMeta<Record<string, number>>("model_runs")]);
@@ -995,7 +1023,12 @@ export async function previewPlan(id: string, command: Command) {
     previewBase.set(id, base);
     if (previewBase.size > 50) previewBase.clear();
   }
-  const { rec, queued, runs } = base;
+  return base;
+}
+
+export async function previewPlan(id: string, command: Command, signal?: AbortSignal) {
+  const now = Date.now();
+  const { rec, queued, runs } = await previewBaseFor(id);
   if (rec.state.status === "landed") throw new Error("balloon has landed");
   const draft: CommandRecord = {
     id: -1,
@@ -1006,8 +1039,36 @@ export async function previewPlan(id: string, command: Command) {
     status: "queued",
     executedAt: null,
   };
-  const p = await predict(rec, sharedField(), [...queued, draft], runs[PRED_RUN_MODEL] ?? null, "never", true);
-  return { path: p.path, computedAt: p.computedAt, terrain: await terrainCheck(p.path, command) };
+  // Re-fly only from where this draft starts to differ from the previous one (less a margin for the
+  // autopilot's look-ahead), from the snapshot the previous preview left there.
+  const gfsRun = runs[PRED_RUN_MODEL] ?? null;
+  const key = `${rec.state.t}|${draft.deliverAt}|${queued.map((c) => c.id).join(",")}|${gfsRun}|${rec.horizonH ?? ""}`;
+  const sim = previewSims.get(id);
+  let fromSnap: Incremental["from"];
+  if (sim && sim.key === key) {
+    const cut = divergence(sim.command, command, rec.state, draft.deliverAt) - PREVIEW_MARGIN;
+    const snap = [...sim.snaps].reverse().find((x) => x.t <= cut);
+    if (snap) {
+      const ref = structuredClone(rec.state);
+      ref.t = draft.deliverAt;
+      applyCommand(ref, command);
+      fromSnap = {
+        snap,
+        path: sim.path,
+        // The new draft's plan in place of the old one (it is still flying it: the snapshot is before both
+        // drafts' resume and terminate points).
+        patch: (x) => {
+          x.plan = ref.plan ? structuredClone(ref.plan) : x.plan;
+          x.terminateAt = ref.terminateAt ?? null;
+        },
+      };
+    }
+  }
+  const snaps = fromSnap ? sim!.snaps.filter((x) => x.t <= fromSnap!.snap.t) : [];
+  const p = await predict(rec, sharedField(), [...queued, draft], gfsRun, "never", true, Infinity, { from: fromSnap, snaps, signal });
+  previewSims.set(id, { key, command, snaps, path: p.path });
+  if (previewSims.size > 20) previewSims.delete(previewSims.keys().next().value!);
+  return { path: p.path, computedAt: p.computedAt, resumedAt: fromSnap?.snap.t ?? null, terrain: () => terrainCheck(p.path, command) };
 }
 /**
  * Where an operator's line runs under the terrain floor along the previewed path: the planner warns about
@@ -1029,6 +1090,55 @@ async function terrainCheck(path: PathPoint[], command: Command) {
 }
 
 const previewBase = new Map<string, { at: number; rec: BalloonRecord; queued: CommandRecord[]; runs: Record<string, number> }>();
+
+// ---------------------------------------------------------------- incremental live preview
+
+/** A point in a preview's flight to resume from: the sim state and the loop's own bookkeeping. */
+interface Snap {
+  t: number;
+  s: BalloonState;
+  col: EnvColumn | null;
+  colAt: number;
+  lastOut: number;
+  w: StepWx | null;
+  pathLen: number;
+}
+interface Incremental {
+  from?: { snap: Snap; path: PathPoint[]; patch: (s: BalloonState) => void };
+  snaps: Snap[];
+  signal?: AbortSignal;
+}
+const SNAP_EVERY = 30 * MIN;
+/** The autopilot looks up to ~2 h ahead along the schedule (and smooths ±10 min): resume this far before. */
+const PREVIEW_MARGIN = 2.5 * H;
+/** The last preview per balloon: its draft, snapshots and path (valid while the balloon state is the same). */
+const previewSims = new Map<string, { key: string; command: Command; snaps: Snap[]; path: PathPoint[] }>();
+
+/**
+ * Earliest time two drafts can make the balloon behave differently: the start of the leg leading to the
+ * first point that differs (the autopilot steers for the end of the current leg), the earlier of differing
+ * resume / terminate points, or the uplink itself if anything else (manoeuvre, terrain risk, source) differs.
+ */
+function divergence(a: Command, b: Command, state: BalloonState, deliverAt: number): number {
+  if (a.type !== "plan" || b.type !== "plan") return deliverAt;
+  if (!!a.aggressive !== !!b.aggressive || !!a.terrainRisk !== !!b.terrainRisk || (a.source ?? "manual") !== (b.source ?? "manual") || (a.band ?? 800) !== (b.band ?? 800)) return deliverAt;
+  const norm = (c: typeof a) => {
+    const x = structuredClone(state);
+    x.t = deliverAt;
+    applyCommand(x, c);
+    return { pts: x.plan!.points, resume: x.plan!.resumeAt ?? Infinity, term: x.terminateAt ?? Infinity };
+  };
+  const A = norm(a);
+  const B = norm(b);
+  let t = Infinity;
+  const n = Math.min(A.pts.length, B.pts.length);
+  let i = 0;
+  while (i < n && A.pts[i][0] === B.pts[i][0] && A.pts[i][1] === B.pts[i][1]) i++;
+  if (i < A.pts.length || i < B.pts.length) t = i > 0 ? A.pts[i - 1][0] : deliverAt;
+  if (A.resume !== B.resume) t = Math.min(t, A.resume, B.resume);
+  if (A.term !== B.term) t = Math.min(t, A.term, B.term);
+  return Math.max(deliverAt, t);
+}
 
 export async function cancelCommand(id: string, commandId: number) {
   const store = getStore();

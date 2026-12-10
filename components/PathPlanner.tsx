@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail } from "@/lib/ui/types";
 import { WIND_DZ, WIND_TOP, type AltPoint, type PathPoint, type WindProfile } from "@/lib/store/types";
 import { altUnit, fmtAlt, fmtAltShort, fmtSpeed, toUserAlt, windDir, type Units } from "@/lib/ui/format";
@@ -298,39 +298,79 @@ export default function PathPlanner(p: Props) {
     if (mode !== "plan") setTerrainAccepted(false);
   }, [mode]);
 
-  // Live what-if: re-fly the forecast with the draft as you edit (debounced; the latest edit wins).
+  const landedNow = d.state.status === "landed";
+  // Warm the server when the planner opens (balloon, forecast winds and terrain along its path), so the
+  // first live preview doesn't wait on loading them.
+  useEffect(() => {
+    if (!p.canCommand || p.preview || landedNow) return;
+    fetch(`/api/balloon/${d.id}/preview`, { headers: { "x-ops-token": token } }).catch(() => {});
+  }, [d.id, p.canCommand, p.preview, token, landedNow]);
+
+  // Live what-if: re-fly the forecast with the draft as you edit. One request at a time; edits made while
+  // it runs are coalesced and the newest goes as soon as it answers (so the line keeps up while dragging).
+  // The answer streams: the path first (drawn at once), then the terrain check along it.
+  const live = useRef<{ busy: boolean; want: string | null; sent: string | null; ctl: AbortController | null }>({ busy: false, want: null, sent: null, ctl: null });
+  const [terrainBusy, setTerrainBusy] = useState(false);
+  const sendLive = useCallback(async () => {
+    const L = live.current;
+    if (L.busy || L.want == null || L.want === L.sent) return;
+    const body = L.want;
+    L.busy = true;
+    L.sent = body;
+    L.ctl = new AbortController();
+    setLiveBusy(true);
+    setTerrainBusy(true);
+    try {
+      const r = await fetch(`/api/balloon/${d.id}/preview`, { method: "POST", headers: { "content-type": "application/json", "x-ops-token": token }, body, signal: L.ctl.signal });
+      if (r.ok && r.body) {
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf("\n")) >= 0) {
+            const line = JSON.parse(buf.slice(0, i));
+            buf = buf.slice(i + 1);
+            const current = live.current.want === body;
+            if (line.path) {
+              setLivePath(line.path);
+              if (current) setLiveBusy(false);
+            }
+            if ("terrain" in line || "terrainError" in line) {
+              setLiveTerrain(line.terrain ?? null);
+              if (current) setTerrainBusy(false);
+            }
+          }
+        }
+      }
+    } catch {
+      /* the planner closed, or offline */
+    } finally {
+      L.busy = false;
+      L.ctl = null;
+      if (L.want !== L.sent) sendLive();
+      else {
+        setLiveBusy(false);
+        setTerrainBusy(false);
+      }
+    }
+  }, [d.id, token]);
   useEffect(() => {
     if (mode !== "plan" || !draft.length || !p.canCommand || p.preview) {
+      live.current.ctl?.abort();
+      live.current.want = live.current.sent = null;
       setLivePath(null);
       setLiveTerrain(null);
       return;
     }
-    const ctl = new AbortController();
-    const id = setTimeout(async () => {
-      setLiveBusy(true);
-      try {
-        const r = await fetch(`/api/balloon/${d.id}/preview`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-ops-token": token },
-          body: JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined }),
-          signal: ctl.signal,
-        });
-        if (r.ok) {
-          const j = await r.json();
-          setLivePath(j.path);
-          setLiveTerrain(j.terrain ?? null);
-        }
-      } catch {
-        /* aborted by a newer edit, or offline */
-      } finally {
-        if (!ctl.signal.aborted) setLiveBusy(false);
-      }
-    }, 120);
-    return () => {
-      clearTimeout(id);
-      ctl.abort();
-    };
-  }, [mode, draft, aggressive, origin, resumeAt, terminateAt, d.id, token, p.canCommand, p.preview]);
+    live.current.want = JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined });
+    const id = setTimeout(sendLive, 40);
+    return () => clearTimeout(id);
+  }, [mode, draft, aggressive, origin, resumeAt, terminateAt, p.canCommand, p.preview, sendLive]);
+  useEffect(() => () => live.current.ctl?.abort(), []);
   const { onPreviewPath } = p;
   useEffect(() => onPreviewPath?.(mode === "plan" ? livePath : null), [livePath, mode, onPreviewPath]);
   const saveFloor = async () => {
@@ -505,11 +545,11 @@ export default function PathPlanner(p: Props) {
                 {placingTerm ? "CLICK THE GRAPH…" : "+ TERMINATE"}
               </button>
             )}
-            <span className="k" style={{ textTransform: "none", color: "#ff7ad9", minWidth: 92 }}>{liveBusy ? "previewing…" : livePath ? "preview ready" : ""}</span>
+            <span className="k" style={{ textTransform: "none", color: "#ff7ad9", minWidth: 92 }}>{liveBusy ? "previewing…" : terrainBusy ? "checking terrain…" : livePath ? "preview ready" : ""}</span>
             <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
               <input type="checkbox" checked={aggressive} onChange={(e) => setAggressive(e.target.checked)} /> manoeuvre (aggressive)
             </label>
-            <button className="btn primary" disabled={busy || liveBusy} title={liveBusy ? "Checking the draft against terrain…" : undefined} onClick={acceptPlan}>ACCEPT &amp; UPLINK</button>
+            <button className="btn primary" disabled={busy || liveBusy || terrainBusy} title={liveBusy || terrainBusy ? "Checking the draft against terrain…" : undefined} onClick={acceptPlan}>ACCEPT &amp; UPLINK</button>
             <button className="btn ghost" onClick={() => setMode("view")}>cancel</button>
           </>
         )}
