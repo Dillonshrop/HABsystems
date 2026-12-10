@@ -59,6 +59,11 @@ const SUGGEST_ALTS = [9000, 10000, 11000, 12000, 13000, 14000, 15000, 16000, 170
 const SUGGEST_EVERY_MS = 15 * MIN;
 
 const SOLAR_PEAK_W = 15;
+/** Battery fitted to balloons launched from now on (Wh): several nights at the full link rate (balloons
+ * launched before keep their 50 Wh pack). */
+export const LAUNCH_BATTERY_WH = 200;
+/** Below this battery level (%) the balloon starts talking less often; above it, every minute. */
+export const LINK_SAVE_PCT = 20;
 // Load: avionics + heaters (always on), and the satcom radio, the big consumer: each pass wakes the modem,
 // acquires the satellite and transmits, so its average draw scales with how often the balloon talks.
 // Every minute 2.2 W in all; every 5 min 0.92 W; every 10 min 0.76 W; hourly 0.63 W (3.5x less).
@@ -67,8 +72,8 @@ const RADIO_W = 1.6; // average at one pass a minute
 /** Average load (W) aloft when talking every linkMin minutes. */
 export const loadW = (linkMin: number) => BASE_W + RADIO_W / Math.max(1, linkMin);
 
-// Satcom link discipline: the balloon talks every minute when power is fine, and stretches the interval
-// as the battery runs down, more so when sunrise (panels out-producing the load) is far off.
+// Satcom link discipline: the balloon talks every minute down to LINK_SAVE_PCT of battery; below that it
+// stretches the interval as the battery runs down, more so when sunrise (panels out-producing the load) is far off.
 const LINK_LEVELS = [1, 2, 5, 10, 20, 30, 60]; // minutes between passes
 
 /** Hours until the panels out-produce the load (at the current position and altitude); null if not within 36 h. */
@@ -83,7 +88,8 @@ export function hoursToSun(s: BalloonState) {
 /** Minutes between satcom passes for this battery level and time to sunrise. */
 export function linkInterval(batteryWh: number, capacityWh: number, sunInH: number | null) {
   const pct = (100 * batteryWh) / capacityWh;
-  let level = pct >= 40 ? 0 : pct >= 25 ? 1 : pct >= 15 ? 2 : pct >= 8 ? 3 : pct >= 4 ? 4 : 5;
+  if (pct >= LINK_SAVE_PCT) return LINK_LEVELS[0];
+  let level = pct >= 15 ? 1 : pct >= 10 ? 2 : pct >= 6 ? 3 : pct >= 3 ? 4 : 5;
   if (sunInH !== 0) {
     // Until the sun is back: the fastest rate whose load the battery carries there with 30 % to spare.
     const hours = sunInH ?? 36;
@@ -843,7 +849,7 @@ async function buildLaunch(input: LaunchInput, id: string, t: number, kind: "tru
     launchSite: { name: (input.site ?? "").slice(0, 60) || `${lat.toFixed(2)}, ${lon.toFixed(2)}`, lat, lon, elevation: ground },
     params,
     state,
-    power: { batteryWh: 45, capacityWh: 50 },
+    power: { batteryWh: LAUNCH_BATTERY_WH * 0.95, capacityWh: LAUNCH_BATTERY_WH },
     lastPacket: null,
     prediction: null,
     soundings: [],
@@ -1124,9 +1130,9 @@ export async function fleetView() {
       const alt = pk?.alt ?? b.state.alt;
       const floor = pk?.floor ?? b.state.floor;
       // Marker colour: red below the safe floor (not during the launch climb, which starts below it),
-      // yellow on a low battery (< 25 %), green otherwise.
+      // yellow on a low battery (< 20 %: talking less), green otherwise.
       const health: "ok" | "low" | "floor" | null =
-        status === "landed" || status === "terminated" ? null : status !== "ascending" && floor != null && alt < floor ? "floor" : batteryPct < 25 ? "low" : "ok";
+        status === "landed" || status === "terminated" ? null : status !== "ascending" && floor != null && alt < floor ? "floor" : batteryPct < LINK_SAVE_PCT ? "low" : "ok";
       return {
         id: b.id,
         status,

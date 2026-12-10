@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hoursToSun, linkInterval, loadW } from "../lib/sim/fleet";
+import { hoursToSun, LAUNCH_BATTERY_WH, linkInterval, loadW } from "../lib/sim/fleet";
 import { DEFAULT_PARAMS, initialState } from "../lib/sim/balloon";
 import { standardAtmosphere } from "../lib/sim/atmosphere";
 
@@ -18,8 +18,21 @@ describe("satcom link discipline", () => {
     for (let i = 1; i < steps.length; i++) expect(steps[i]).toBeGreaterThanOrEqual(steps[i - 1]);
     expect(steps.at(-1)).toBeGreaterThanOrEqual(20);
   });
+  it("only talks less below 20 % battery, even with a long night ahead", () => {
+    expect(linkInterval(10.5, 50, 14)).toBe(1); // 21 %
+    expect(linkInterval(10, 50, 14)).toBe(1); // 20 %
+    expect(linkInterval(9.5, 50, 0)).toBeGreaterThan(1); // 19 %
+  });
+  it("new launches carry a battery that rides out a long night at the full rate", () => {
+    let wh = LAUNCH_BATTERY_WH * 0.5;
+    for (let m = 0; m < 14 * 60; m++) {
+      expect(linkInterval(wh, LAUNCH_BATTERY_WH, 14 - m / 60)).toBe(1);
+      wh -= loadW(1) / 60;
+    }
+    expect(wh).toBeGreaterThan(0.3 * LAUNCH_BATTERY_WH);
+  });
   it("talks even less when sunrise is far off", () => {
-    expect(linkInterval(10, 50, 12)).toBeGreaterThan(linkInterval(10, 50, 0)); // 20 %, long night
+    expect(linkInterval(9, 50, 12)).toBeGreaterThan(linkInterval(9, 50, 0)); // 18 %, long night
     expect(linkInterval(3, 50, 10)).toBe(60); // 6 %, can't last the night
     expect(linkInterval(40, 50, 10)).toBe(1); // a full battery rides out the night at full rate
   });
@@ -46,6 +59,6 @@ describe("satcom link discipline", () => {
       return wh;
     };
     expect(night(false)).toBe(0);
-    expect(night(true)).toBeGreaterThan(3);
+    expect(night(true)).toBeGreaterThan(1.5);
   });
 });

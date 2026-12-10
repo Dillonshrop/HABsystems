@@ -13,7 +13,7 @@ const MAX_NODES = 260; // per request (wider views thin the grid)
 const MAX_FETCH = 20; // new forecast nodes fetched per request; the map asks again for the rest
 
 /**
- * Wind map: the forecast (HRRR→ECMWF, the planner's model) on its 3° grid over a box, hourly over a window
+ * Wind map: the forecast (HRRR→ECMWF·GFS·ICON, the planner's model) on its 3° grid over a box, hourly over a window
  * around time t (2 h before to 10 h after), each node with its whole column (height, u, v per pressure level)
  * per hour, so the map can show any altitude and scrub through the window without asking again.
  * ?s=&n=&w=&e=&t= (ms). Wide boxes come back on a coarser grid (step, a multiple of 3°).

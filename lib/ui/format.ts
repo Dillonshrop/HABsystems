@@ -64,7 +64,7 @@ export function unwrap(pts: [number, number][]): [number, number][] {
   return out;
 }
 
-/** Fleet marker colours: in service, battery under 25 %, below the safe floor. */
+/** Fleet marker colours: in service, battery under 20 %, below the safe floor. */
 export const HEALTH_COLOR = { ok: "#3ddc6e", low: "#f2d43a", floor: "#ff4d4d" } as const;
 export function healthColor(h: "ok" | "low" | "floor" | null | undefined) {
   return h ? HEALTH_COLOR[h] : "#6b7682";

@@ -22,7 +22,7 @@ const BASE = KEY ? "https://customer-api.open-meteo.com" : "https://api.open-met
 const BATCH = 40;
 
 export type NodeKind = "truth" | "pred" | "sugg";
-/** truth: multi-model actual winds; pred: HRRR→ECMWF forecast (prediction and suggestions); sugg: unused. */
+/** truth: multi-model actual winds; pred: HRRR→ECMWF·GFS·ICON forecast (prediction and suggestions); sugg: unused. */
 export const GRID = { truth: 1, pred: 3, sugg: 3 } as const; // degrees
 export const PRED_FORECAST_HOURS = 123; // up to a 120 h prediction horizon
 
@@ -84,7 +84,7 @@ interface OMLocation {
 
 /**
  * Fetch grid nodes. Truth nodes get every global model plus any regional model covering them
- * (for the multi-model median); forecast nodes get the HRRR→ECMWF chain merged into one series.
+ * (for the multi-model median); forecast nodes get the HRRR→ECMWF·GFS·ICON chain merged into one series.
  */
 export async function fetchNodes(keys: string[]): Promise<WindNode[]> {
   const groups = new Map<string, { models: ModelDef[]; keys: string[] }>();
@@ -270,6 +270,44 @@ export async function fetchElevations(pts: { lat: number; lon: number }[]): Prom
 
 
 type Grid = (number | null)[][]; // [time][level over LEVELS]
+/** Global models whose winds join ECMWF's in the long-range forecast consensus. */
+const CONSENSUS_EXTRA: ModelDef[] = GLOBAL_MODELS.filter((m) => m.id !== "ecmwf_ifs025");
+
+const med = (xs: number[]) => {
+  const a = [...xs].sort((p, q) => p - q);
+  const m = a.length >> 1;
+  return a.length % 2 ? a[m] : 0.5 * (a[m - 1] + a[m]);
+};
+
+/** Replace the global tier's winds by the per-level median of it and the extra models (where they have data). */
+function consensus(u: Grid, v: Grid, times: number[], h: OMLocation["hourly"], extra: ModelDef[]) {
+  const tIndex = new Map(h.time.map((t, i) => [t, i]));
+  times.forEach((t, ti) => {
+    const hi = tIndex.get(t);
+    if (hi === undefined) return;
+    LEVELS.forEach((l, li) => {
+      const us: number[] = [];
+      const vs: number[] = [];
+      if (u[ti][li] != null && v[ti][li] != null) {
+        us.push(u[ti][li] as number);
+        vs.push(v[ti][li] as number);
+      }
+      for (const m of extra) {
+        const sfx = extra.length === 1 ? "" : `_${m.id}`;
+        const sp = h[`wind_speed_${l}hPa${sfx}`]?.[hi];
+        const dir = h[`wind_direction_${l}hPa${sfx}`]?.[hi];
+        if (sp == null || dir == null) continue;
+        const rad = (dir * Math.PI) / 180;
+        us.push(-sp * Math.sin(rad));
+        vs.push(-sp * Math.cos(rad));
+      }
+      if (us.length < 2) return;
+      u[ti][li] = round1(med(us));
+      v[ti][li] = round1(med(vs));
+    });
+  });
+}
+
 const BLEND_H = 6; // hours over which a higher-priority model hands over to the next at the end of its run
 
 /** Fill gaps between published levels (e.g. 70 hPa between 100 and 50) linearly in log-pressure. */
@@ -315,6 +353,20 @@ async function fetchChainBatch(kind: NodeKind, pts: { lat: number; lon: number }
       console.warn(`forecast chain: ${m.id} skipped for ${pts.length} nodes: ${(e as Error).message.slice(0, 100)}`);
     }
   }
+  // Beyond the regional model: the consensus of the global models (per-level median of ECMWF, GFS and
+  // ICON winds), what the actual winds come out as, rather than one model's drift days out. One extra
+  // request (winds only) for the other two.
+  const extra = CONSENSUS_EXTRA.filter((m) => !models.some((x) => x.id === m.id));
+  const extraVars = LEVELS.flatMap((l) => [`wind_speed_${l}hPa`, `wind_direction_${l}hPa`]);
+  let extraLocs: OMLocation[] = [];
+  if (extra.length) {
+    try {
+      extraLocs = await getLocations(buildUrl(pts, extra, extraVars, kind), w(extraVars.length * extra.length));
+    } catch (e) {
+      if (e instanceof RateLimited) throw e;
+      console.warn(`forecast consensus: ${extra.map((m) => m.id).join("+")} skipped: ${(e as Error).message.slice(0, 100)}`);
+    }
+  }
   const now = Date.now();
   const base = per[per.length - 1].locs; // the global model sets the time axis
   return base.map((bloc, idx): WindNode => {
@@ -358,6 +410,7 @@ async function fetchChainBatch(kind: NodeKind, pts: { lat: number; lon: number }
         gc[ti] = h.cape?.[hi] ?? null;
       }
       for (const k of ["u", "v", "T", "z"] as const) fillLevels(g[k]);
+      if (locs === base && extraLocs[idx]) consensus(g.u, g.v, times, extraLocs[idx].hourly, extra);
       let last = -1;
       g.u.forEach((row, ti) => row.some((x) => x != null) && (last = ti));
       const weight = (ti: number) => Math.min(1, (last - ti + 1) / BLEND_H);
@@ -391,7 +444,7 @@ async function fetchChainBatch(kind: NodeKind, pts: { lat: number; lon: number }
       precip,
       cape,
       models: { [PREDICTION_MODEL.id]: { u: merged.u, v: merged.v } },
-      sources: models.map((m) => m.id),
+      sources: [...models.map((m) => m.id), ...(extraLocs[idx] ? extra.map((m) => m.id) : [])],
     };
   });
 }

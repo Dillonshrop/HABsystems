@@ -10,7 +10,7 @@ import { areaColor, hitsAlong, type Indexed } from "@/lib/ui/airspace";
 
 /**
  * Altitude-vs-time flight planner (wide sheet over the map).
- * - Flown altitude (yellow), HRRR→ECMWF forecast with the active plan (white), the active plan (cyan).
+ * - Flown altitude (yellow), HRRR→ECMWF·GFS·ICON forecast with the active plan (white), the active plan (cyan).
  * - Suggested flights (green) when spaghetti is on: click one to highlight it on the map, then
  *   "Use path" to load it into the editor.
  * - Editor: drag points, click empty space to add, double-click a point to delete. Accept uplinks it
@@ -715,7 +715,7 @@ export default function PathPlanner(p: Props) {
 
       <div className="planner-foot">
         <span><i style={{ background: "#e9d23b" }} /> flown</span>
-        <span><i style={{ background: "#e8eef3" }} /> forecast (HRRR→ECMWF)</span>
+        <span><i style={{ background: "#e8eef3" }} /> forecast (HRRR→ECMWF·GFS·ICON)</span>
         <span><i style={{ background: "#7fc8ff" }} /> active plan</span>
         <span><i style={{ background: "#5fd37a" }} /> ▸ AUTO: plan ends, autonomy resumes{mode === "plan" ? (resumeAt ? " (drag it)" : " (+ AUTO RESUME to plot)") : ""}</span>
         <span><i style={{ background: "#e05d5d" }} /> safe floor {d.floorOverride?.length ? "(operator)" : "(auto)"}</span>
@@ -755,7 +755,7 @@ function interpAt(s: AltPoint[], t: number) {
 }
 
 /**
- * Forecast (HRRR→ECMWF) wind profile at the forecast position for time t, on the planner's altitude axis: speed (blue),
+ * Forecast (HRRR→ECMWF·GFS·ICON) wind profile at the forecast position for time t, on the planner's altitude axis: speed (blue),
  * direction (amber, 0–360° across the panel), a line at the hovered altitude and a compass arrow showing
  * where the wind would carry the balloon there.
  */

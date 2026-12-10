@@ -31,9 +31,11 @@ export const REGIONAL_MODELS: ModelDef[] = [
 
 /**
  * Forecast (prediction, safe floor, planner winds, suggestions): HRRR where it covers the point and its
- * run reaches, ECMWF beyond and everywhere else, merged per hour and level into one series under this id.
+ * run reaches; beyond and everywhere else the consensus of the global models (per-level median of ECMWF,
+ * GFS and ICON winds; ECMWF temperature and heights), merged per hour and level into one series under this
+ * id. (A new id makes every cached forecast node refetch with the consensus.)
  */
-export const PREDICTION_MODEL: ModelDef = { id: "hrrr_ecmwf", meta: "ecmwf_ifs025", label: "HRRR→ECMWF" };
+export const PREDICTION_MODEL: ModelDef = { id: "hrrr_consensus", meta: "ecmwf_ifs025", label: "HRRR→ECMWF·GFS·ICON" };
 /** The forecast chain, highest priority first (regional models only where their bounds cover the node). */
 export const PRED_CHAIN: ModelDef[] = [REGIONAL_MODELS[0], GLOBAL_MODELS[1]];
 /** Pressure levels each chain model actually publishes on Open-Meteo; the rest are filled in log-pressure. */

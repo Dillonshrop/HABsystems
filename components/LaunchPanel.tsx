@@ -480,7 +480,7 @@ function PreviewSummary({ rec, units, plannerOpen, setPlannerOpen, suggesting, o
   return (
     <div className="box" style={{ marginBottom: 6, lineHeight: 1.6 }}>
       <div className="k" style={{ textTransform: "none" }}>
-        Launch {new Date(t0).toISOString().slice(5, 16).replace("T", " ")}Z · HRRR→ECMWF · {p.horizonH} h
+        Launch {new Date(t0).toISOString().slice(5, 16).replace("T", " ")}Z · HRRR→ECMWF·GFS·ICON · {p.horizonH} h
       </div>
       <div>Float ≈ {fmtAlt(top, units)}{floatAt ? ` after ${((floatAt[0] - t0) / 3600_000).toFixed(1)} h` : ""}</div>
       <div>End {last[1].toFixed(1)}°, {last[2].toFixed(1)}° at {fmtAlt(last[3], units)}{rec.state.status === "landed" ? " (landed)" : ""}</div>
