@@ -33,8 +33,10 @@ interface Props {
   launchMode: boolean;
   launchPoint: [number, number] | null;
   onPickLaunch: (p: [number, number]) => void;
-  /** Landing zone being drawn ([lat, lon]; null = not drawing): map clicks add corners. */
+  /** The planner draft's landing zone ([lat, lon]; null = none): shown in place of the active one. */
   zoneDraft?: [number, number][] | null;
+  /** Drawing the draft's zone: map clicks add corners. */
+  zoneDrawing?: boolean;
   onZonePoint?: (p: [number, number]) => void;
   /** The selected balloon's landing-zone guidance: zone, predicted touchdown, phase. */
   landing?: import("@/lib/sim/guidance").LandingState | null;
@@ -142,7 +144,7 @@ export default function FleetMap(props: Props) {
   const [frames, setFrames] = useState<ModelFrames | null>(null);
   const [frameInfo, setFrameInfo] = useState<{ precip?: string; cloud?: string }>({});
   const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion, zoneDrawing: false, onZonePoint: props.onZonePoint });
-  cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion, zoneDrawing: !!props.zoneDraft, onZonePoint: props.onZonePoint };
+  cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion, zoneDrawing: !!props.zoneDrawing, onZonePoint: props.onZonePoint };
   const centered = useRef<string | null>(null);
   // Wind map: the grid for the view (whole columns, so the altitude slider needs no new request), drawn
   // as one altitude slice on a canvas in the weather pane.
@@ -289,8 +291,8 @@ export default function FleetMap(props: Props) {
   }, []);
 
   useEffect(() => {
-    if (el.current) el.current.style.cursor = launchMode || props.zoneDraft ? "crosshair" : "";
-  }, [launchMode, props.zoneDraft]);
+    if (el.current) el.current.style.cursor = launchMode || props.zoneDrawing ? "crosshair" : "";
+  }, [launchMode, props.zoneDrawing]);
 
   // Landing zone: the polygon being drawn (dashed, with its corners), and the selected balloon's active zone
   // with the predicted touchdown.

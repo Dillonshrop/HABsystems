@@ -40,7 +40,9 @@ export default function Ops() {
   const [selected, setSelected] = useState<string | null>(null);
   const [detailRaw, setDetail] = useState<BalloonDetail | null>(null);
   const [launching, setLaunching] = useState(false);
+  // The planner draft's landing zone, and whether map clicks are adding its corners.
   const [zoneDraft, setZoneDraft] = useState<[number, number][] | null>(null);
+  const [zoneDrawing, setZoneDrawing] = useState(false);
   const [launchPoint, setLaunchPoint] = useState<[number, number] | null>(null);
   const [units, setUnits] = useState<Units>("imperial");
   const [token, setToken] = useState("");
@@ -278,6 +280,7 @@ export default function Ops() {
   useEffect(() => {
     setDetail(null);
     setZoneDraft(null);
+    setZoneDrawing(false);
     setSelectedSuggestion(null);
     setScrubT(null);
     setReplayT(null);
@@ -371,8 +374,9 @@ export default function Ops() {
         launchMode={launching}
         launchPoint={launchPoint}
         onPickLaunch={setLaunchPoint}
-        zoneDraft={zoneDraft}
-        onZonePoint={(p) => setZoneDraft((z) => (z ? [...z, p] : z))}
+        zoneDraft={plannerOpen ? zoneDraft : null}
+        zoneDrawing={plannerOpen && zoneDrawing}
+        onZonePoint={(p) => setZoneDraft((z) => (z && z.length < 40 ? [...z, p] : z))}
         landing={mapDetail?.state.landing ?? null}
         showSpaghetti={showSpaghetti}
         selectedSuggestion={selectedSuggestion}
@@ -491,8 +495,6 @@ export default function Ops() {
                 canCommand={canCommand}
                 replayT={replayT}
                 setReplayT={setReplayT}
-                zoneDraft={zoneDraft}
-                setZoneDraft={setZoneDraft}
               />
             )
           )}
@@ -528,6 +530,10 @@ export default function Ops() {
           showAirspace={showAirspace}
           setShowAirspace={saveAirspace}
           onPreviewPath={setPreviewPath}
+          zone={zoneDraft}
+          setZone={setZoneDraft}
+          zoneDrawing={zoneDrawing}
+          setZoneDrawing={setZoneDrawing}
           windOn={windOn && !globe}
           setWindOn={globe ? undefined : toggleWind}
         />

@@ -7,6 +7,7 @@ import { altUnit, fmtAlt, fmtAltShort, fmtSpeed, toUserAlt, windDir, type Units 
 import { solarElevation } from "@/lib/sim/solar";
 import { planResumeAt } from "@/lib/sim/balloon";
 import { areaColor, hitsAlong, type Indexed } from "@/lib/ui/airspace";
+import { PHASE_TEXT } from "./MissionPanel";
 
 /**
  * Altitude-vs-time flight planner (wide sheet over the map).
@@ -70,9 +71,22 @@ interface Props {
   setLaunchSoundings: (v: "auto" | "0" | "1" | "2") => void;
   windOn?: boolean; // wind map (forecast winds at one altitude) on the 2D map
   setWindOn?: (v: boolean) => void;
+  /** The draft's landing zone ([lat, lon] corners; null = none), drawn on the map while zoneDrawing. */
+  zone: [number, number][] | null;
+  setZone: (z: [number, number][] | null) => void;
+  zoneDrawing: boolean;
+  setZoneDrawing: (v: boolean) => void;
 }
 
 type SoundingsOpt = "auto" | "0" | "1" | "2";
+
+/** What the preview's landing-zone guidance did: when it left the plan, and where it touched down. */
+function landingSummary(L: NonNullable<BalloonDetail["state"]["landing"]>, now: number) {
+  const z = (t: number) => `${new Date(t).toISOString().slice(5, 16).replace("T", " ")}Z (T+${((t - now) / H).toFixed(1)}h)`;
+  if (L.phase === "following") return L.note;
+  const left = L.branchAt != null ? `leaves the plan ${z(L.branchAt)} · ` : "";
+  return `${left}${L.note}${L.phase === "landed" && L.predicted ? ` ${z(L.predicted.t)}` : ""}`;
+}
 
 export default function PathPlanner(p: Props) {
   const { d, units, now, token } = p;
@@ -94,6 +108,7 @@ export default function PathPlanner(p: Props) {
   // avoidance even after edits; a line drawn with NEW PATH (or an edited manual plan) is manual.
   const [origin, setOrigin] = useState<"manual" | "suggested">("manual");
   const [livePath, setLivePath] = useState<PathPoint[] | null>(null);
+  const [liveLanding, setLiveLanding] = useState<BalloonDetail["state"]["landing"]>(null);
   const [liveWinds, setLiveWinds] = useState<WindProfile[] | null>(null);
   const [liveBusy, setLiveBusy] = useState(false);
   // Terrain along the previewed draft: the terrain floor, and where the line runs under it.
@@ -195,6 +210,10 @@ export default function PathPlanner(p: Props) {
     setPlacingTerm(false);
     // Editing a plan already flown with terrain avoidance off keeps it off (UNDO on the banner turns it on).
     setTerrainAccepted(!from && d.state.plan?.source === "manual" && d.state.plan.terrainRisk === true);
+    // A landing under way stays on the new draft (remove it with ✕ LANDING ZONE).
+    const Lz = d.state.landing;
+    p.setZone(Lz && (Lz.phase === "following" || Lz.phase === "approach" || Lz.phase === "descent") ? Lz.zone : null);
+    p.setZoneDrawing(false);
     setMode("plan");
     setMsg(null);
   }
@@ -292,9 +311,11 @@ export default function PathPlanner(p: Props) {
   }
 
   const terrainConflicts = origin === "manual" ? (liveTerrain?.conflicts ?? []) : [];
+  const { zone, setZone, zoneDrawing, setZoneDrawing } = p;
+  const zoneReady = !!zone && zone.length >= 3 && !zoneDrawing;
   const uplinkPlan = async (terrainRisk: boolean) => {
-    const what = origin === "suggested" ? "Autonomous (suggested) plan" : terrainRisk ? "Manual plan (terrain avoidance OFF)" : "Manual plan";
-    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined }, `${what} queued for the next pass`)) setMode("view");
+    const what = (origin === "suggested" ? "Autonomous (suggested) plan" : terrainRisk ? "Manual plan (terrain avoidance OFF)" : "Manual plan") + (zoneReady ? " with landing zone" : "");
+    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zone: zoneReady ? zone : undefined }, `${what} queued for the next pass`)) setMode("view");
   };
   // A manual line through mountainous terrain keeps terrain avoidance on unless the operator accepted the
   // crash risk on the terrain banner.
@@ -303,8 +324,12 @@ export default function PathPlanner(p: Props) {
     uplinkPlan(terrainConflicts.length > 0 && terrainAccepted);
   };
   useEffect(() => {
-    if (mode !== "plan") setTerrainAccepted(false);
-  }, [mode]);
+    if (mode !== "plan") {
+      setTerrainAccepted(false);
+      setZone(null);
+      setZoneDrawing(false);
+    }
+  }, [mode, setZone, setZoneDrawing]);
 
   const landedNow = d.state.status === "landed";
   // Warm the server when the planner opens (balloon, forecast winds and terrain along its path), so the
@@ -346,6 +371,7 @@ export default function PathPlanner(p: Props) {
             if (line.winds) setLiveWinds(line.winds);
             if (line.path) {
               setLivePath(line.path);
+              setLiveLanding(line.landing ?? null);
               if (current) setLiveBusy(false);
             }
             if ("terrain" in line || "terrainError" in line) {
@@ -372,15 +398,16 @@ export default function PathPlanner(p: Props) {
       live.current.ctl?.abort();
       live.current.want = live.current.sent = null;
       setLivePath(null);
+      setLiveLanding(null);
       setLiveWinds(null);
       setLiveTerrain(null);
       return;
     }
     // Crash risk accepted: the preview flies the line as drawn (into the ground, if that is where it goes).
-    live.current.want = JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, terrainRisk: origin === "manual" && terrainAccepted, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined });
+    live.current.want = JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, terrainRisk: origin === "manual" && terrainAccepted, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zone: zoneReady ? zone : undefined });
     const id = setTimeout(sendLive, 40);
     return () => clearTimeout(id);
-  }, [mode, draft, aggressive, origin, terrainAccepted, resumeAt, terminateAt, p.canCommand, p.preview, sendLive]);
+  }, [mode, draft, aggressive, origin, terrainAccepted, resumeAt, terminateAt, zoneReady, zone, p.canCommand, p.preview, sendLive]);
   useEffect(() => () => live.current.ctl?.abort(), []);
   const { onPreviewPath } = p;
   useEffect(() => onPreviewPath?.(mode === "plan" ? livePath : null), [livePath, mode, onPreviewPath]);
@@ -556,6 +583,38 @@ export default function PathPlanner(p: Props) {
                 {placingTerm ? "CLICK THE GRAPH…" : "+ TERMINATE"}
               </button>
             )}
+            {zoneDrawing ? (
+              <>
+                <span className="k" style={{ textTransform: "none", color: "#ff9f43" }}>
+                  click the map to add corners: {zone?.length ?? 0}{(zone?.length ?? 0) < 3 ? " (at least 3)" : ""}
+                </span>
+                <button className="btn primary" disabled={!zone || zone.length < 3} onClick={() => setZoneDrawing(false)}>DONE</button>
+                <button className="btn" disabled={!zone?.length} onClick={() => setZone(zone!.slice(0, -1))}>UNDO</button>
+                <button className="btn ghost" onClick={() => { setZone(null); setZoneDrawing(false); }} title="Discard the landing zone">✕</button>
+              </>
+            ) : zoneReady ? (
+              <>
+                <span className="k" style={{ textTransform: "none", color: "#ff9f43" }} title="The balloon flies this plan and leaves it only at the last moment it can still land in the zone (pink preview)">
+                  lands in zone · {zone!.length} pts
+                </span>
+                <button className="btn ghost" onClick={() => { setZone([]); setZoneDrawing(true); }} title="Draw the zone again">REDRAW</button>
+                <button className="btn ghost" onClick={() => setZone(null)} title="Remove the landing zone from this plan">✕ LANDING ZONE</button>
+              </>
+            ) : (
+              <button
+                className="btn"
+                style={{ borderColor: "#ff9f43", color: "#ff9f43" }}
+                onClick={() => {
+                  setZone([]);
+                  setZoneDrawing(true);
+                  setPlacingResume(false);
+                  setPlacingTerm(false);
+                }}
+                title="Draw a landing zone on the map. The balloon flies this plan for as long as it can, then leaves it at the last moment that still lets it steer with the winds into the zone (or as close as it can), and waves off if the final descent is obviously going to miss."
+              >
+                + LANDING ZONE
+              </button>
+            )}
             <span className="k" style={{ textTransform: "none", color: "#ff7ad9", minWidth: 92 }}>{liveBusy ? "previewing…" : terrainBusy ? "checking terrain…" : livePath ? "preview ready" : ""}</span>
             <label className="k" style={{ display: "flex", gap: 4, alignItems: "center", textTransform: "none" }}>
               <input type="checkbox" checked={aggressive} onChange={(e) => setAggressive(e.target.checked)} /> manoeuvre (aggressive)
@@ -573,6 +632,16 @@ export default function PathPlanner(p: Props) {
         <button className="btn ghost" onClick={p.onClose} aria-label="Close planner">x</button>
       </div>
 
+      {mode === "plan" && zoneReady && liveLanding && (
+        <div className="k" style={{ textTransform: "none", color: liveLanding.phase === "landed" && liveLanding.predicted && liveLanding.predicted.miss <= 0 ? "#ff9f43" : "#f2d43a", margin: "0 0 6px" }}>
+          LANDING ZONE (preview) · {landingSummary(liveLanding, now)}
+        </div>
+      )}
+      {mode === "view" && d.state.landing && d.state.landing.phase !== "landed" && (
+        <div className="k" style={{ textTransform: "none", color: d.state.landing.phase === "waved_off" ? "#f2d43a" : "#ff9f43", margin: "0 0 6px" }}>
+          LANDING ZONE · {PHASE_TEXT[d.state.landing.phase] ?? d.state.landing.phase} · {d.state.landing.note}
+        </div>
+      )}
       {mode === "plan" && terrainConflicts.length > 0 && (
         <div className="alert red" style={{ margin: "0 0 6px", display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ flex: 1 }}>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { approachAltitudes, descentTouchdown, obviousMiss, pickOption, shouldWaveOff, zoneMiss, zoneRadius, type Zone } from "../lib/sim/guidance";
-import { applyCommand, DEFAULT_PARAMS, initialState } from "../lib/sim/balloon";
+import { applyCommand, DEFAULT_PARAMS, initialState, resumeIfDue } from "../lib/sim/balloon";
 
 // ~11 km square around (40, -100).
 const zone: Zone = [
@@ -54,15 +54,29 @@ describe("landing decisions", () => {
     expect(a).toContain(15000);
   });
 
-  it("a land command starts guidance; a new mode ends it", () => {
+  it("a land command starts guidance without changing the flight; a new mode ends it", () => {
     const s = initialState({ t: 0, lat: 40, lon: -101, ground: 500, params: DEFAULT_PARAMS, ballast: 4, freeLift: 1, groundT: 288 });
     s.alt = 15000;
     applyCommand(s, { type: "land", zone });
-    expect(s.landing?.phase).toBe("approach");
-    expect(s.auto?.enabled).toBe(false);
+    expect(s.landing?.phase).toBe("following");
+    expect(s.auto?.enabled).toBe(true); // keeps flying autonomously until it must leave
     applyCommand(s, { type: "vent", seconds: 10 });
     expect(s.landing).not.toBeNull();
     applyCommand(s, { type: "auto" });
     expect(s.landing).toBeNull();
+  });
+
+  it("a plan can carry a landing zone; a plan's hand-back to autonomy keeps the landing", () => {
+    const s = initialState({ t: 0, lat: 40, lon: -101, ground: 500, params: DEFAULT_PARAMS, ballast: 4, freeLift: 1, groundT: 288 });
+    s.alt = 15000;
+    applyCommand(s, { type: "plan", points: [[0, 15000], [3600_000, 16000]], resumeAt: 7200_000, zone });
+    expect(s.plan?.source).toBe("manual");
+    expect(s.landing?.phase).toBe("following");
+    s.t = 7200_000;
+    resumeIfDue(s);
+    expect(s.plan).toBeNull();
+    expect(s.landing?.phase).toBe("following");
+    applyCommand(s, { type: "plan", points: [[s.t, 15000]] });
+    expect(s.landing).toBeNull(); // a new plan without a zone ends it
   });
 });

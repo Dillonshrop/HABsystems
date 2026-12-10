@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { standardAtmosphere, type EnvColumn } from "../lib/sim/atmosphere";
 import { applyCommand, DEFAULT_PARAMS, initialState, step, type BalloonState } from "../lib/sim/balloon";
-import { landingGuidance, zoneMiss, type WindSource, type Zone } from "../lib/sim/guidance";
+import { descentTouchdown, landingGuidance, zoneMiss, type WindSource, type Zone } from "../lib/sim/guidance";
+import { envAt } from "../lib/sim/atmosphere";
 
 const M = 60_000;
 const H = 60 * M;
@@ -64,6 +65,34 @@ describe("landing-zone guidance (full physics, synthetic winds)", () => {
     expect(s.landing?.phase).toBe("landed");
     expect(zoneMiss(zone, s.lat, s.lon)).toBeLessThanOrEqual(0);
   }, 120_000);
+
+  it("keeps flying the operator's plan and leaves it only when it must", async () => {
+    const col = column(shear);
+    const colNow = () => col;
+    const s = floating(colNow);
+    const t0 = s.t;
+    // The plan: hold 15 km for the next three days.
+    applyCommand(s, { type: "plan", points: [[t0, 15000], [t0 + 72 * H, 15000]], source: "manual", resumeAt: t0 + 72 * H, zone: [[0, 0], [0, 1], [1, 1]] });
+    // The zone: where a descent started 8 h from now, straight down from the plan, would touch down.
+    const v15 = shear(15000);
+    const at8 = { lat: s.lat + ((v15 * 8 * 3600) / 6371000) * (180 / Math.PI), lon: s.lon + ((10 * 8 * 3600) / (6371000 * Math.cos((s.lat * Math.PI) / 180))) * (180 / Math.PI) };
+    const td = descentTouchdown(at8.lat, at8.lon, s.alt, 0, 0, (h) => envAt(col, h));
+    const zone = zoneAt(td.lat, td.lon);
+    s.landing!.zone = zone;
+    let at7: { phase?: string; alt: number } | null = null;
+    let leftAt = NaN;
+    const started = Date.now();
+    await fly(s, source(colNow), colNow, 30, (x) => {
+      if (!at7 && x.t >= t0 + 7 * H) at7 = { phase: x.landing?.phase, alt: x.alt };
+      if (Number.isNaN(leftAt) && x.landing?.phase !== "following") leftAt = x.t;
+    });
+    process.stderr.write(`follow test: left the plan at T+${((leftAt - t0) / H).toFixed(2)} h, ${Date.now() - started} ms; ${s.landing?.note}\n`);
+    expect(at7!.phase).toBe("following");
+    expect(Math.abs(at7!.alt - 15000)).toBeLessThan(1000);
+    expect(leftAt - t0).toBeGreaterThan(7 * H);
+    expect(s.status).toBe("landed");
+    expect(zoneMiss(zone, s.lat, s.lon)).toBeLessThanOrEqual(0);
+  }, 300_000);
 
   it("waves off when the descent is obviously going to miss, climbs back and holds", async () => {
     let col = column(shear);

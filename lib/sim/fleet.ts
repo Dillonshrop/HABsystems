@@ -722,7 +722,7 @@ async function predict(
       colAt = -Infinity; // build the autonomous plan straight away
     }
     // Landing-zone guidance: the forecast flies the latest approach choice, then the descent and its checks.
-    if (s.landing && (s.landing.phase === "approach" || s.landing.phase === "descent")) {
+    if (s.landing && (s.landing.phase === "following" || s.landing.phase === "approach" || s.landing.phase === "descent")) {
       const before = s.landing.phase;
       await landingGuidance(s, landingWinds(field), false, !!rec.params.latex);
       if (s.landing?.phase !== before) colAt = -Infinity;
@@ -748,6 +748,9 @@ async function predict(
     }
   }
 
+  // Touched down under landing guidance: its look after touchdown records where (inside the zone or not).
+  if (s.landing && s.status === "landed") await landingGuidance(s, landingWinds(field), false);
+  if (inc) inc.landing = s.landing ? structuredClone(s.landing) : null;
   const { floor, winds, terrain } = pathOnly ? { floor: [], winds: [], terrain: rec.prediction?.terrain } : await floorAlong(path, field, model);
   const prev = rec.prediction;
   const stale = !prev?.suggestions || Date.now() - (prev.suggestionsAt ?? 0) > SUGGEST_EVERY_MS || prev.horizonH !== horizonH;
@@ -969,6 +972,22 @@ function clampNum(x: unknown, lo: number, hi: number, def: number) {
   return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
 }
 
+/** A landing-zone polygon from a request: 3–40 [lat, lon] corners, ~600 m to ~1000 km across. */
+function parseZone(x: unknown): [number, number][] {
+  const raw = Array.isArray(x) ? (x as unknown[]) : [];
+  const zone = raw
+    .filter((p): p is unknown[] => Array.isArray(p) && p.length >= 2)
+    .map((p) => [clampNum(p[0], -85, 85, NaN), clampNum(p[1], -180, 180, NaN)] as [number, number])
+    .filter(([la, lo]) => Number.isFinite(la) && Number.isFinite(lo))
+    .map(([la, lo]) => [+la.toFixed(5), +lo.toFixed(5)] as [number, number])
+    .slice(0, 40);
+  if (zone.length < 3) throw new Error("a landing zone needs at least 3 points");
+  const r = zoneRadius(zone);
+  if (r < 300) throw new Error("the landing zone is too small (draw it at least ~600 m across)");
+  if (r > 500_000) throw new Error("the landing zone is too large");
+  return zone;
+}
+
 export function parseCommand(body: unknown): Command {
   const b = body as Record<string, unknown>;
   switch (b?.type) {
@@ -1000,6 +1019,7 @@ export function parseCommand(body: unknown): Command {
         aggressive: b.aggressive === true,
         source: b.source === "suggested" ? "suggested" : "manual",
         terrainRisk: b.terrainRisk === true,
+        ...(b.zone != null ? { zone: parseZone(b.zone) } : {}),
       };
     }
     case "auto":
@@ -1012,20 +1032,8 @@ export function parseCommand(body: unknown): Command {
       return { type: "soundings", perDay: soundingsArg(b.perDay) ?? null };
     case "terminate":
       return { type: "terminate" };
-    case "land": {
-      const raw = Array.isArray(b.zone) ? (b.zone as unknown[]) : [];
-      const zone = raw
-        .filter((p): p is unknown[] => Array.isArray(p) && p.length >= 2)
-        .map((p) => [clampNum(p[0], -85, 85, NaN), clampNum(p[1], -180, 180, NaN)] as [number, number])
-        .filter(([la, lo]) => Number.isFinite(la) && Number.isFinite(lo))
-        .map(([la, lo]) => [+la.toFixed(5), +lo.toFixed(5)] as [number, number])
-        .slice(0, 40);
-      if (zone.length < 3) throw new Error("a landing zone needs at least 3 points");
-      const r = zoneRadius(zone);
-      if (r < 300) throw new Error("the landing zone is too small (draw it at least ~600 m across)");
-      if (r > 500_000) throw new Error("the landing zone is too large");
-      return { type: "land", zone };
-    }
+    case "land":
+      return { type: "land", zone: parseZone(b.zone) };
     default:
       throw new Error("unknown command type");
   }
@@ -1125,13 +1133,15 @@ export async function previewPlan(id: string, command: Command, signal?: AbortSi
     }
   }
   const snaps = fromSnap ? sim!.snaps.filter((x) => x.t <= fromSnap!.snap.t) : [];
-  const p = await predict(rec, sharedField(), [...queued, draft], gfsRun, "never", true, Infinity, { from: fromSnap, snaps, signal });
+  const inc: Incremental = { from: fromSnap, snaps, signal };
+  const p = await predict(rec, sharedField(), [...queued, draft], gfsRun, "never", true, Infinity, inc);
   previewSims.set(id, { key, command, snaps, path: p.path });
   if (previewSims.size > 20) previewSims.delete(previewSims.keys().next().value!);
   return {
     path: p.path,
     computedAt: p.computedAt,
     resumedAt: fromSnap?.snap.t ?? null,
+    landing: inc.landing ?? null,
     winds: () => windsAlong(p.path, sharedField(), PREDICTION_MODEL.id),
     terrain: () => terrainCheck(p.path, command),
   };
@@ -1173,6 +1183,8 @@ interface Incremental {
   from?: { snap: Snap; path: PathPoint[]; patch: (s: BalloonState) => void };
   snaps: Snap[];
   signal?: AbortSignal;
+  /** Out: the landing-zone guidance at the end of the flight (where it left the plan, the touchdown). */
+  landing?: BalloonState["landing"];
 }
 const SNAP_EVERY = 30 * MIN;
 /** The autopilot looks up to ~2 h ahead along the schedule (and smooths ±10 min): resume this far before. */
@@ -1187,6 +1199,8 @@ const previewSims = new Map<string, { key: string; command: Command; snaps: Snap
  */
 function divergence(a: Command, b: Command, state: BalloonState, deliverAt: number): number {
   if (a.type !== "plan" || b.type !== "plan") return deliverAt;
+  // A landing zone: where it branches off depends on the whole plan ahead, so the whole flight is redone.
+  if (a.zone || b.zone || state.landing) return deliverAt;
   if (!!a.aggressive !== !!b.aggressive || !!a.terrainRisk !== !!b.terrainRisk || (a.source ?? "manual") !== (b.source ?? "manual") || (a.band ?? 800) !== (b.band ?? 800)) return deliverAt;
   const norm = (c: typeof a) => {
     const x = structuredClone(state);

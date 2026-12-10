@@ -130,7 +130,12 @@ export function terminateIfDue(s: BalloonState) {
 /** Back to autonomous flight once a manual or suggested plan reaches its resume point. */
 export function resumeIfDue(s: BalloonState) {
   const at = planResumeAt(s);
-  if (at != null && s.t >= at && s.status !== "terminated" && s.status !== "landed") applyCommand(s, { type: "auto" });
+  if (at != null && s.t >= at && s.status !== "terminated" && s.status !== "landed") {
+    // Landing-zone guidance carries on through the hand-back (it follows autonomy from there).
+    const landing = s.landing;
+    applyCommand(s, { type: "auto" });
+    s.landing = landing;
+  }
 }
 
 export interface AutoConfig {
@@ -750,11 +755,11 @@ export type Command =
   | { type: "ballast"; grams: number }
   | { type: "hold"; altitude: number; band?: number; aggressive?: boolean }
   | { type: "release_hold" }
-  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean; resumeAt?: number; terminateAt?: number }
+  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean; resumeAt?: number; terminateAt?: number; zone?: [number, number][] }
   | { type: "auto"; soundings?: 0 | 1 | 2 | null; cruise?: number | null }
   | { type: "soundings"; perDay: 0 | 1 | 2 | null } // autonomous soundings per day; doesn't change the mode
   | { type: "terminate" }
-  | { type: "land"; zone: [number, number][] }; // steer to and land in this polygon ([lat, lon] vertices)
+  | { type: "land"; zone: [number, number][] }; // land in this polygon ([lat, lon] vertices), branching off the present flight as late as it can
 
 export function applyCommand(s: BalloonState, c: Command) {
   // A new flight mode ends landing-zone guidance (vent / ballast / soundings don't).
@@ -792,6 +797,8 @@ export function applyCommand(s: BalloonState, c: Command) {
       s.terminateAt = c.terminateAt != null && c.terminateAt > s.t ? c.terminateAt : null;
       if (s.auto) s.auto.enabled = false;
       s.holdClock = 30;
+      // A plan with a landing zone: fly the plan, and leave it only when it must, to land in the zone.
+      if (c.zone && c.zone.length >= 3) s.landing = newLanding(s, c.zone);
       break;
     case "auto":
       s.hold = null;
@@ -814,23 +821,24 @@ export function applyCommand(s: BalloonState, c: Command) {
       s.ventRemaining = 1e9;
       break;
     case "land":
-      // Guidance takes over at its next look (straight away): until then, hold the present altitude.
-      s.hold = null;
-      s.plan = { points: [[s.t, s.alt]], band: 500, aggressive: false, source: "manual", resumeAt: s.t + LANDING_PLAN_MS };
-      if (s.auto) s.auto.enabled = false;
-      s.landing = {
-        zone: c.zone,
-        phase: "approach",
-        since: s.t,
-        cruise: null,
-        descentAt: null,
-        predicted: null,
-        plannedAt: 0,
-        checkedAt: 0,
-        zoneGround: null,
-        note: "planning the approach",
-      };
-      s.holdClock = 30;
+      // Keeps flying whatever it is flying (plan or autonomy); guidance picks the moment to leave it.
+      s.landing = newLanding(s, c.zone);
       break;
   }
+}
+
+function newLanding(s: BalloonState, zone: [number, number][]): import("./guidance").LandingState {
+  return {
+    zone,
+    phase: "following",
+    since: s.t,
+    cruise: null,
+    descentAt: null,
+    branchAt: null,
+    predicted: null,
+    plannedAt: 0,
+    checkedAt: 0,
+    zoneGround: null,
+    note: "looking for the last moment to leave the plan",
+  };
 }
