@@ -93,4 +93,21 @@ describe("manual plan into the terrain floor", () => {
     }
     expect(minAlt).toBeLessThan(5000); // went down the line, under the terrain floor
   });
+it("with the crash risk accepted a line into the ground is flown into the ground", () => {
+    const T0 = Date.UTC(2026, 11, 8, 4);
+    const s = initialState({ t: T0, lat: 40, lon: -100, ground: 1500, params: DEFAULT_PARAMS, ballast: 4, freeLift: 0.25, groundT: 280 });
+    applyCommand(s, {
+      type: "plan",
+      points: ([[0, 2500], [40, 9000], [120, 9000], [240, 0], [600, 0]] as [number, number][]).map(([m, z]) => [T0 + m * M, z]),
+      source: "manual",
+      terrainRisk: true,
+    });
+    for (let m = 0; m < 600 && s.status !== "landed"; m++) {
+      s.terrainFloor = 3000; // terrain ahead + clearance: ignored with the risk accepted
+      s.floor = 3000;
+      for (let i = 0; i < 60; i++) step(s, DEFAULT_PARAMS, null, 1);
+    }
+    expect(s.status).toBe("landed");
+    expect(s.ballastDropped).toBeLessThan(0.3); // no fighting the line on the way down
+  });
 });

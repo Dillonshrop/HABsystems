@@ -193,6 +193,8 @@ export default function PathPlanner(p: Props) {
     // A planned termination already uplinked stays on the new draft (remove it with ✕ TERMINATE).
     setTerminateAt(d.state.terminateAt && d.state.terminateAt > now + 10 * 60_000 ? d.state.terminateAt : 0);
     setPlacingTerm(false);
+    // Editing a plan already flown with terrain avoidance off keeps it off (UNDO on the banner turns it on).
+    setTerrainAccepted(!from && d.state.plan?.source === "manual" && d.state.plan.terrainRisk === true);
     setMode("plan");
     setMsg(null);
   }
@@ -374,10 +376,11 @@ export default function PathPlanner(p: Props) {
       setLiveTerrain(null);
       return;
     }
-    live.current.want = JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined });
+    // Crash risk accepted: the preview flies the line as drawn (into the ground, if that is where it goes).
+    live.current.want = JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, terrainRisk: origin === "manual" && terrainAccepted, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined });
     const id = setTimeout(sendLive, 40);
     return () => clearTimeout(id);
-  }, [mode, draft, aggressive, origin, resumeAt, terminateAt, p.canCommand, p.preview, sendLive]);
+  }, [mode, draft, aggressive, origin, terrainAccepted, resumeAt, terminateAt, p.canCommand, p.preview, sendLive]);
   useEffect(() => () => live.current.ctl?.abort(), []);
   const { onPreviewPath } = p;
   useEffect(() => onPreviewPath?.(mode === "plan" ? livePath : null), [livePath, mode, onPreviewPath]);
