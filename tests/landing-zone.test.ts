@@ -94,6 +94,28 @@ describe("landing-zone guidance (full physics, synthetic winds)", () => {
     expect(zoneMiss(zone, s.lat, s.lon)).toBeLessThanOrEqual(0);
   }, 300_000);
 
+  it("rides another wind layer when no straight descent from the plan reaches the zone", async () => {
+    const col = column(shear);
+    const colNow = () => col;
+    const s = floating(colNow);
+    const t0 = s.t;
+    applyCommand(s, { type: "plan", points: [[t0, 15000], [t0 + 72 * H, 15000]], source: "manual", resumeAt: t0 + 72 * H, zone: [[0, 0], [0, 1], [1, 1]] });
+    // Where a straight descent 6 h from now would land, moved 35 km south: off the line every straight descent
+    // from the plan lands on, so it has to ride a southward layer on the way down.
+    const at6 = { lat: s.lat + ((shear(15000) * 6 * 3600) / 6371000) * (180 / Math.PI), lon: s.lon + ((10 * 6 * 3600) / (6371000 * Math.cos((s.lat * Math.PI) / 180))) * (180 / Math.PI) };
+    const td = descentTouchdown(at6.lat, at6.lon, s.alt, 0, 0, (h) => envAt(col, h));
+    const zone = zoneAt(td.lat - 35000 / 111000, td.lon);
+    s.landing!.zone = zone;
+    const notes: string[] = [];
+    await fly(s, source(colNow), colNow, 40, (x) => {
+      const n = x.landing?.note ?? "";
+      if (notes.at(-1) !== n) notes.push(n);
+    });
+    process.stderr.write(`layer test:\n  ${notes.slice(0, 8).join("\n  ")}\n`);
+    expect(s.status).toBe("landed");
+    expect(zoneMiss(zone, s.lat, s.lon)).toBeLessThanOrEqual(0);
+  }, 300_000);
+
   it("waves off when the descent is obviously going to miss, climbs back and holds", async () => {
     let col = column(shear);
     const colNow = () => col;
@@ -102,11 +124,13 @@ describe("landing-zone guidance (full physics, synthetic winds)", () => {
     applyCommand(s, { type: "land", zone });
     let switched = false;
     let wavedAlt = NaN;
+    let topOfDescent = NaN;
     await fly(s, source(colNow), colNow, 30, (x) => {
       // Once the final descent is under way, the low-level winds turn hard south (and the forecast with them).
-      if (!switched && x.landing?.phase === "descent" && x.alt < x.landing.cruise! - 2000) {
+      if (x.landing?.phase === "descent" && Number.isNaN(topOfDescent)) topOfDescent = x.alt;
+      if (!switched && x.landing?.phase === "descent" && x.alt < topOfDescent - 300) {
         switched = true;
-        col = column((z) => (z < 9000 ? -15 : shear(z)));
+        col = column((z) => (z < 9000 ? -30 : shear(z)));
       }
       if (x.landing?.phase === "waved_off" && Number.isNaN(wavedAlt)) wavedAlt = x.alt;
     });

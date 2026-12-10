@@ -21,7 +21,7 @@ describe("landing zone geometry", () => {
 
   it("a descent drifts with the wind at each height", () => {
     // 10 m/s from the west at every height: 6 km down at 2.5 m/s = 2400 s → 24 km east.
-    const td = descentTouchdown(40, -100.2, 6000, 0, 0, () => ({ u: 10, v: 0 }));
+    const td = descentTouchdown(40, -100.2, 6000, 0, 0, () => ({ u: 10, v: 0 }), 2.5);
     expect(td.t).toBeCloseTo(2400_000, -3);
     expect(td.lon).toBeGreaterThan(-99.95);
     expect(td.lon).toBeLessThan(-99.9);
