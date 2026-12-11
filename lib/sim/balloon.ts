@@ -81,6 +81,24 @@ export const RADIOSONDE_PARAMS: BalloonParams = {
 };
 export const RS41_LINE_M = 50; // unwinder line between balloon and sonde
 
+/**
+ * Small radiosonde: Kaymont 100 g latex balloon (burst diameter 1.96 m ≈ 3.9 m³, drag coefficient 0.25, as
+ * in the SondeHub/CUSF burst calculator) with an 83 g payload. Bursts much lower than the 600 g; after
+ * burst the small shredded envelope gives less drag, so it falls faster.
+ */
+export const KAYMONT_100_BURST_D = 1.96; // m
+export const KAYMONT_100_PAYLOAD = 0.083; // kg
+/** Neck lift: what the balloon lifts besides itself (payload + free lift). 353 g by default. */
+export const KAYMONT_100_NECK_LIFT = 0.353;
+export const RADIOSONDE_100_PARAMS: BalloonParams = {
+  ...RADIOSONDE_PARAMS,
+  envelopeMass: 0.1,
+  payloadMass: KAYMONT_100_PAYLOAD,
+  vMax: (4 / 3) * Math.PI * Math.pow(KAYMONT_100_BURST_D / 2, 3),
+  cd: 0.25,
+  chuteCdA: 0.05,
+};
+
 export type FlightStatus = "ascending" | "float" | "descending" | "landed" | "terminated";
 
 export interface HoldMode {

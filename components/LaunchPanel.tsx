@@ -5,6 +5,32 @@ import { altUnit, fmtAlt, fromUserAlt, type Units } from "@/lib/ui/format";
 import type { BalloonRecord } from "@/lib/store/types";
 import type { Site } from "./MenuDrawer";
 
+type Profile = "standard" | "strat" | "radiosonde" | "radiosonde100";
+
+/** The radiosonde kits: balloon and payload masses (g), default and allowed neck lift (g), and the vehicle text. */
+const SONDES = {
+  radiosonde: {
+    balloon: 600,
+    payload: 115,
+    payloadText: "sonde 84 g − unwinder 31 g",
+    neck: 810,
+    neckMin: 300,
+    neckMax: 2500,
+    about:
+      "Vehicle · Kaymont 600 g latex balloon (bursts at 6.02 m diameter, ~114 m³) · RS41-SGP sonde 84 g on a 31 g unwinder with 50 m of line. No ballast, no valve, no parachute: it climbs until the balloon bursts, then falls fast with the shredded latex. Telemetry every second.",
+  },
+  radiosonde100: {
+    balloon: 100,
+    payload: 83,
+    payloadText: "payload 83 g",
+    neck: 353,
+    neckMin: 150,
+    neckMax: 1000,
+    about:
+      "Vehicle · Kaymont 100 g latex balloon (bursts at 1.96 m diameter, ~3.9 m³) · 83 g payload. No ballast, no valve, no parachute: it climbs until the balloon bursts (much lower than the 600 g), then falls fast with the shredded latex. Telemetry every second.",
+  },
+} as const;
+
 interface Props {
   point: [number, number] | null;
   setPoint: (p: [number, number]) => void;
@@ -78,12 +104,14 @@ export default function LaunchPanel(props: Props) {
   const [site, setSite] = useState("");
   const [freeLift, setFreeLift] = useState("25");
   const [ballast, setBallast] = useState("4.0");
-  const [profile, setProfile] = useState<"standard" | "strat" | "radiosonde">("standard");
-  const sonde = profile === "radiosonde";
-  const pickProfile = (v: "standard" | "strat" | "radiosonde") => {
+  const [profile, setProfile] = useState<Profile>("standard");
+  const sondeKit = profile === "radiosonde" || profile === "radiosonde100" ? SONDES[profile] : null;
+  const sonde = !!sondeKit;
+  const pickProfile = (v: Profile) => {
     setProfile(v);
-    setBallast(v === "strat" ? "5.0" : v === "radiosonde" ? "0" : "4.0");
-    setFreeLift(v === "radiosonde" ? "810" : "25"); // radiosonde: neck lift in grams
+    setBallast(v === "strat" ? "5.0" : v === "radiosonde" || v === "radiosonde100" ? "0" : "4.0");
+    // Radiosondes: neck lift in grams.
+    setFreeLift(v === "radiosonde" || v === "radiosonde100" ? String(SONDES[v].neck) : "25");
   };
   const [saveName, setSaveName] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
@@ -123,7 +151,7 @@ export default function LaunchPanel(props: Props) {
     const fl = Number(freeLift);
     const bl = Number(ballast);
     const pl = Number(payload);
-    if (sonde && !(fl >= 300 && fl <= 2500)) return "Neck lift must be 300–2,500 g.";
+    if (sondeKit && !(fl >= sondeKit.neckMin && fl <= sondeKit.neckMax)) return `Neck lift must be ${sondeKit.neckMin.toLocaleString()}–${sondeKit.neckMax.toLocaleString()} g.`;
     if (!sonde && !(fl >= 5 && fl <= 100)) return "Free lift must be 5–100%.";
     if (!sonde && !(bl >= 0 && bl <= 20)) return "Ballast must be 0–20 kg.";
     if (!sonde && !(pl >= 0.2 && pl <= 10)) return "Payload must be 0.2–10 kg.";
@@ -132,8 +160,8 @@ export default function LaunchPanel(props: Props) {
       lat: point[0],
       lon: point[1],
       site: site || undefined,
-      // Radiosonde: neck lift (g) → free lift as a fraction of balloon 600 g + RS41 84 g + unwinder 31 g.
-      freeLift: sonde ? (fl / 1000 - 0.115) / 0.715 : fl / 100,
+      // Radiosonde: neck lift (g) → free lift as a fraction of balloon + payload.
+      freeLift: sondeKit ? (fl - sondeKit.payload) / (sondeKit.balloon + sondeKit.payload) : fl / 100,
       ballast: bl,
       payloadMass: pl,
       gas,
@@ -313,11 +341,12 @@ export default function LaunchPanel(props: Props) {
           <option value="standard">Standard · 50 m³ envelope, floats ~16 km, soundings down toward the safe floor</option>
           <option value="strat">Stratospheric · 130 m³ envelope, autonomous flight kept within 9–24 km</option>
           <option value="radiosonde">Traditional radiosonde · Kaymont 600 g latex + Vaisala RS41-SGP, no control</option>
+          <option value="radiosonde100">Small radiosonde · Kaymont 100 g latex + 83 g payload, no control</option>
         </select>
       </div>
       <div className="k" style={{ marginBottom: 6, textTransform: "none" }}>
-        {sonde
-          ? "Vehicle · Kaymont 600 g latex balloon (bursts at 6.02 m diameter, ~114 m³) · RS41-SGP sonde 84 g on a 31 g unwinder with 50 m of line. No ballast, no valve, no parachute: it climbs until the balloon bursts, then falls fast with the shredded latex. Telemetry every second."
+        {sondeKit
+          ? sondeKit.about
           : profile === "strat"
           ? "Vehicle · 130 m³ envelope (4.0 kg), floats ~20–22 km. Sounding dips stay above 11.5 km; cruise stays below 22.5 km."
           : "Vehicle · 50 m³ envelope with 5% pressure margin (2.2 kg)"}
@@ -345,7 +374,7 @@ export default function LaunchPanel(props: Props) {
       </div>
       {sonde && (
         <div className="k" style={{ marginBottom: 8, textTransform: "none" }}>
-          Neck lift {Math.round(Number(freeLift) || 0)} g − sonde 84 g − unwinder 31 g = free lift {Math.round((Number(freeLift) || 0) - 115)} g
+          Neck lift {Math.round(Number(freeLift) || 0)} g − {sondeKit!.payloadText} = free lift {Math.round((Number(freeLift) || 0) - sondeKit!.payload)} g
         </div>
       )}
       {!sonde && <div className="field" style={{ marginBottom: 8 }}>

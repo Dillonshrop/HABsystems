@@ -7,6 +7,8 @@ import {
   DEFAULT_PARAMS,
   RADIOSONDE_NECK_LIFT,
   RADIOSONDE_PARAMS,
+  RADIOSONDE_100_PARAMS,
+  KAYMONT_100_NECK_LIFT,
   derived,
   initialState,
   planAlt,
@@ -46,9 +48,9 @@ import { groundAt, groundMaxNear, prefetchTiles } from "../terrain/tiles";
 import { safeFloor, wxAt, type Wx } from "../wx/hazards";
 import { dbzToRate, radarDbz } from "../wx/radar";
 
-/** Free lift (fraction of balloon + sonde + unwinder) for a given neck lift in kg. */
-export const sondeFreeLift = (neckKg: number) =>
-  (neckKg - RADIOSONDE_PARAMS.payloadMass) / (RADIOSONDE_PARAMS.envelopeMass + RADIOSONDE_PARAMS.payloadMass);
+/** Free lift (fraction of balloon + payload) for a given neck lift in kg (Kaymont 600 + RS41 by default). */
+export const sondeFreeLift = (neckKg: number, params: BalloonParams = RADIOSONDE_PARAMS) =>
+  (neckKg - params.payloadMass) / (params.envelopeMass + params.payloadMass);
 /** Default: 810 g neck lift. */
 export const RADIOSONDE_FREE_LIFT = sondeFreeLift(RADIOSONDE_NECK_LIFT);
 const MIN = 60_000;
@@ -903,7 +905,8 @@ export interface LaunchInput {
   gas?: "He" | "H2";
   holdAltitude?: number; // m, optional hold engaged at launch
   soundings?: 0 | 1 | 2 | null; // autonomous soundings per day (null = by ballast)
-  profile?: "standard" | "strat" | "radiosonde"; // strat: big envelope kept within 9–24 km; radiosonde: Kaymont 600 + RS41-SGP
+  /** strat: big envelope kept within 9–24 km; radiosonde: Kaymont 600 + RS41-SGP; radiosonde100: Kaymont 100 + 83 g. */
+  profile?: "standard" | "strat" | "radiosonde" | "radiosonde100";
 }
 
 function num(x: unknown, lo: number, hi: number, def: number) {
@@ -918,10 +921,12 @@ async function buildLaunch(input: LaunchInput, id: string, t: number, kind: "tru
   const lat = num(input.lat, -85, 85, NaN);
   const lon = num(input.lon, -180, 180, NaN);
   const strat = input.profile === "strat";
-  const sonde = input.profile === "radiosonde";
+  const small = input.profile === "radiosonde100";
+  const sonde = input.profile === "radiosonde" || small;
+  const sondeParams = small ? RADIOSONDE_100_PARAMS : RADIOSONDE_PARAMS;
   const base = strat ? { ...DEFAULT_PARAMS, ...STRAT_PARAMS } : DEFAULT_PARAMS;
   const params: BalloonParams = sonde
-    ? { ...RADIOSONDE_PARAMS, gas: input.gas === "H2" ? "H2" : "He" }
+    ? { ...sondeParams, gas: input.gas === "H2" ? "H2" : "He" }
     : {
         ...base,
         gas: input.gas === "H2" ? "H2" : "He",
@@ -930,7 +935,7 @@ async function buildLaunch(input: LaunchInput, id: string, t: number, kind: "tru
         vMax: clampNum(input.vMax, 5, 500, base.vMax),
       };
   const ballast = sonde ? 0 : clampNum(input.ballast, 0, 20, strat ? STRAT_BALLAST : 4);
-  const freeLift = clampNum(input.freeLift, 0.05, sonde ? 2 : 1, sonde ? RADIOSONDE_FREE_LIFT : 0.25);
+  const freeLift = clampNum(input.freeLift, 0.05, sonde ? 6 : 1, small ? sondeFreeLift(KAYMONT_100_NECK_LIFT, RADIOSONDE_100_PARAMS) : sonde ? RADIOSONDE_FREE_LIFT : 0.25);
 
   const ground = await terrain(lat, lon);
   const field = sharedField();
