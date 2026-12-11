@@ -180,10 +180,16 @@ export async function descend(w: WindSource, lat: number, lon: number, z: number
  * the closest miss (it steers as close as it can and keeps looking).
  */
 function rank(options: Option[], zone: Zone, current?: number | null): Option[] {
-  const m = insideMargin(zone);
-  const tier = (o: Option) => (current != null && Math.abs(o.cruise - current) <= 50 && o.miss <= -m ? 0 : o.miss <= -m ? 1 : o.miss <= 0 ? 2 : 3);
-  const off = (o: Option) => (Math.abs((o.rate ?? DESCENT_RATE) - DESCENT_RATE) > 0.1 ? 1 : 0); // other rates only when the planned one won't do
-  return [...options].sort((a, b) => tier(a) - tier(b) || (tier(a) === 3 ? a.miss - b.miss : off(a) - off(b) || a.touch.t - b.touch.t || a.miss - b.miss));
+  const zr = zonerFor(zone);
+  const m = zr.margin;
+  const tier = (o: Option) => (o.miss <= -m ? 1 : o.miss <= 0 ? 2 : 3);
+  const t0 = Math.min(...options.map((o) => o.touch.t));
+  // Closest to the aim point; small handicaps for another descent rate, for leaving the level being flown
+  // (no hunting), and for touching down later (2% of the zone's radius per hour).
+  const score = (o: Option) =>
+    zr.distLL(o.touch.lat, o.touch.lon) +
+    zr.radius * (0.15 * (Math.abs((o.rate ?? DESCENT_RATE) - DESCENT_RATE) > 0.1 ? 1 : 0) + (current != null && Math.abs(o.cruise - current) > 50 ? 0.2 : 0) + (0.02 * (o.touch.t - t0)) / H);
+  return [...options].sort((a, b) => tier(a) - tier(b) || (tier(a) === 3 ? a.miss - b.miss : score(a) - score(b)));
 }
 
 export function pickOption(options: Option[], zone: Zone, current?: number | null): Option | null {
@@ -225,12 +231,54 @@ class Zoner {
   private k: number;
   private pts: [number, number][];
   readonly margin: number;
+  readonly radius: number;
+  /** The aim point: the point of the zone farthest from every edge (local metres). */
+  readonly target: [number, number];
   constructor(zone: Zone) {
     this.zone = zone;
     [this.lat0, this.lon0] = centroid(zone);
     this.k = Math.cos(this.lat0 * rad);
     this.pts = zone.map((p) => this.xy(p[0], p[1]));
     this.margin = insideMargin(zone);
+    this.radius = zoneRadius(zone);
+    this.target = this.deepest();
+  }
+  /** Point farthest inside (grid search over the zone's box, refined around the best twice). The local frame
+   * is centred on the corners' mean. */
+  private deepest(): [number, number] {
+    const xs = this.pts.map((p) => p[0]);
+    const ys = this.pts.map((p) => p[1]);
+    let cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    let cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    let hx = (Math.max(...xs) - Math.min(...xs)) / 2;
+    let hy = (Math.max(...ys) - Math.min(...ys)) / 2;
+    let best: [number, number] = [cx, cy];
+    let bestMiss = Infinity;
+    for (let round = 0; round < 3; round++) {
+      const n = 24;
+      for (let i = 0; i <= n; i++)
+        for (let j = 0; j <= n; j++) {
+          const x = cx - hx + (2 * hx * i) / n;
+          const y = cy - hy + (2 * hy * j) / n;
+          // Ties (a rectangle's ridge of equally deep points) go to the one nearest the corners' mean.
+          const m = this.miss(x, y) + 0.02 * Math.hypot(x, y);
+          if (m < bestMiss) {
+            bestMiss = m;
+            best = [x, y];
+          }
+        }
+      [cx, cy] = best;
+      hx /= 6;
+      hy /= 6;
+    }
+    return best;
+  }
+  /** Distance (m) from the aim point. */
+  dist(x: number, y: number) {
+    return Math.hypot(x - this.target[0], y - this.target[1]);
+  }
+  distLL(lat: number, lon: number) {
+    return this.dist(...this.xy(lat, lon));
   }
   xy(lat: number, lon: number): [number, number] {
     return [((((lon - this.lon0 + 540) % 360) - 180) * rad) * R * this.k, (lat - this.lat0) * rad * R];
@@ -254,6 +302,20 @@ class Zoner {
     }
     return inside ? -best : best;
   }
+}
+
+const zoners = new WeakMap<Zone, Zoner>();
+function zonerFor(zone: Zone) {
+  let z = zoners.get(zone);
+  if (!z) zoners.set(zone, (z = new Zoner(zone)));
+  return z;
+}
+
+/** The zone's aim point: farthest from every edge ([lat, lon]). */
+export function zoneAim(zone: Zone): [number, number] {
+  const z = zonerFor(zone);
+  const p = z.ll(...z.target);
+  return [p.lat, p.lon];
 }
 
 /** Flies a point through the forecast winds: vertical moves at a set rate, and level stretches. */
@@ -361,19 +423,20 @@ interface LevelTrial {
 
 /** First stretch where the touchdown is well inside: its deepest moment; else first inside; else closest. */
 function choose(pts: LevelTrial["pts"], zr: Zoner, shift: [number, number] = [0, 0]) {
-  let best: { i: number; miss: number } | null = null;
-  let inWin = false;
+  let best: { i: number; miss: number; d: number } | null = null;
   const miss = pts.map((q) => zr.miss(q.x + shift[0], q.y + shift[1]));
   for (const want of [-zr.margin, 0]) {
+    let inWin = false;
     for (let i = 0; i < pts.length; i++) {
       if (miss[i] <= want) {
         inWin = true;
-        if (!best || miss[i] < best.miss) best = { i, miss: miss[i] };
+        const d = zr.dist(pts[i].x + shift[0], pts[i].y + shift[1]);
+        if (!best || d < best.d) best = { i, miss: miss[i], d };
       } else if (inWin) break;
     }
     if (best) return best;
   }
-  for (let i = 0; i < pts.length; i++) if (!best || miss[i] < best.miss) best = { i, miss: miss[i] };
+  for (let i = 0; i < pts.length; i++) if (!best || miss[i] < best.miss) best = { i, miss: miss[i], d: Infinity };
   return best;
 }
 
@@ -456,7 +519,7 @@ export async function bestProfile(
   col0: EnvColumn | null = null,
   verify = 3,
 ): Promise<Option | null> {
-  const zr = new Zoner(zone);
+  const zr = zonerFor(zone);
   const trials = await levelTrials(w, zr, start, ground, levels, hours, col0);
   if (!trials.length) return null;
   const approx = trials.map((tr) => {
@@ -479,8 +542,9 @@ export async function bestProfile(
       const p = await flyProfile(w, start, tr.A, t, ground, col0, tr.rate);
       if (!p) break;
       const [x, y] = zr.xy(p.lat, p.lon);
-      got = { cruise: tr.A, t, touch: { t: p.t, lat: p.lat, lon: p.lon }, miss: zr.miss(x, y), rate: tr.rate };
-      if (got.miss <= -zr.margin) break;
+      const o: Option = { cruise: tr.A, t, touch: { t: p.t, lat: p.lat, lon: p.lon }, miss: zr.miss(x, y), rate: tr.rate };
+      if (!got || pickOption([got, o], zone) === o) got = o;
+      if (zr.dist(x, y) < 0.05 * zr.radius) break;
       // Correct the trial by this flight's error and pick the moment again.
       const i = tr.pts.findIndex((q) => q.tD >= t);
       const q = tr.pts[Math.max(0, i)];
@@ -490,7 +554,6 @@ export async function bestProfile(
       t = tr.pts[c.i].tD;
     }
     if (got) checked.push(got);
-    if (got && got.miss <= -zr.margin) break;
   }
   return pickOption(checked.length ? checked : order, zone, current);
 }
@@ -509,10 +572,11 @@ export async function searchApproach(s: BalloonState, w: WindSource, zone: Zone,
   const lo = Math.min(lowestLevel(s, ground), highest);
   const top = highest + (s.ballast > 0.5 ? CLIMB_HEADROOM : 0);
   const start = { t: s.t, lat: s.lat, lon: s.lon, z: s.alt };
-  // The solution being flown, re-checked from here: kept while it still lands well inside (no hunting).
+  // The solution being flown, re-checked from here: kept while it still lands near the aim point.
   if (L?.cruise != null && L.descentAt != null && L.descentAt > s.t) {
     const p = await flyProfile(w, start, L.cruise, L.descentAt, ground, null, L.rate ?? DESCENT_RATE);
-    if (p && zoneMiss(zone, p.lat, p.lon) <= -insideMargin(zone)) return { cruise: L.cruise, t: L.descentAt, touch: { t: p.t, lat: p.lat, lon: p.lon }, miss: zoneMiss(zone, p.lat, p.lon), rate: L.rate };
+    const zr = zonerFor(zone);
+    if (p && zoneMiss(zone, p.lat, p.lon) <= -zr.margin && zr.distLL(p.lat, p.lon) <= 0.2 * zr.radius) return { cruise: L.cruise, t: L.descentAt, touch: { t: p.t, lat: p.lat, lon: p.lon }, miss: zoneMiss(zone, p.lat, p.lon), rate: L.rate };
   }
   return bestProfile(w, zone, start, ground, levelsBetween(lo, top, s.alt, 500), BRANCH_H, L?.cruise ?? null);
 }
@@ -697,7 +761,7 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
  * the straight descent closest to the planned rate, then a pause; with no way inside, the closest.
  */
 async function steerDescent(s: BalloonState, w: WindSource, L: LandingState, ground: number): Promise<Option | null> {
-  const zr = new Zoner(L.zone);
+  const zr = zonerFor(L.zone);
   const start = { t: s.t, lat: s.lat, lon: s.lon, z: s.alt };
   const straight: Option[] = [];
   for (const r of STEER_RATES) {
@@ -706,19 +770,21 @@ async function steerDescent(s: BalloonState, w: WindSource, L: LandingState, gro
     const [x, y] = zr.xy(f.p.lat, f.p.lon);
     straight.push({ cruise: s.alt, t: s.t, touch: { t: f.p.t, lat: f.p.lat, lon: f.p.lon }, miss: zr.miss(x, y), rate: r });
   }
-  const deep = (o: Option) => o.miss <= -zr.margin;
-  const cur = straight.find((o) => o.rate === L.rate && deep(o) && s.t - L.since > 0 && (L.descentAt ?? 0) <= s.t);
-  if (cur) return cur;
-  const good = straight.filter(deep).sort((a, b) => Math.abs(a.rate! - DESCENT_RATE) - Math.abs(b.rate! - DESCENT_RATE));
-  if (good.length) return good[0];
+  // Closest to the aim point; small handicaps for changing the rate (no hunting), for rates away from the
+  // planned one (keeps authority in hand), and for pausing.
+  const score = (o: Option, pause = false) =>
+    zr.distLL(o.touch.lat, o.touch.lon) + zr.radius * (0.03 * (o.rate === L.rate ? 0 : 1) + 0.04 * Math.abs((o.rate ?? DESCENT_RATE) - DESCENT_RATE) + (pause ? 0.08 : 0));
+  const tier = (o: Option) => (o.miss <= -zr.margin ? 1 : o.miss <= 0 ? 2 : 3);
+  const better = (a: Option | null, b: Option, pb = false, pa = false) => !a || tier(b) < tier(a) || (tier(b) === tier(a) && (tier(b) === 3 ? b.miss < a.miss : score(b, pb) < score(a, pa)));
+  let best: Option | null = null;
+  for (const o of straight) if (better(best, o)) best = o;
   // Pauses stay well clear of the ground (the zone's, and under the balloon): holding a level wanders within its band.
   const lo = Math.max(ground, s.ground ?? 0) + 1000;
-  const pause = s.alt > lo + 100 ? await bestProfile(w, L.zone, start, ground, levelsBetween(lo, s.alt, s.alt, 250), 6, L.cruise) : null;
-  if (pause && deep(pause)) return pause;
-  const all = [...straight, ...(pause ? [pause] : [])];
-  if (!all.length) return null;
-  const inside = all.filter((o) => o.miss <= 0).sort((a, b) => Math.abs((a.rate ?? 2) - DESCENT_RATE) - Math.abs((b.rate ?? 2) - DESCENT_RATE));
-  return inside[0] ?? all.sort((a, b) => a.miss - b.miss)[0];
+  if ((!best || tier(best) > 1 || zr.distLL(best.touch.lat, best.touch.lon) > 0.15 * zr.radius) && s.alt > lo + 100) {
+    const pause = await bestProfile(w, L.zone, start, ground, levelsBetween(lo, s.alt, s.alt, 250), 6, L.cruise);
+    if (pause && pause.t - s.t > 2 * MIN && better(best, pause, true)) best = pause;
+  }
+  return best;
 }
 
 export interface FollowOption extends Option {
@@ -748,7 +814,7 @@ function baseAltitude(s: BalloonState): (t: number) => number {
  * well inside the zone; else the latest inside; else the closest miss.
  */
 export async function searchFollow(s: BalloonState, w: WindSource, zone: Zone, ground: number): Promise<FollowOption | null> {
-  const zr = new Zoner(zone);
+  const zr = zonerFor(zone);
   const lowest = lowestLevel(s, ground);
   const target = baseAltitude(s);
   const end = Math.min(s.t + FOLLOW_H * H, s.terminateAt ?? Infinity);
@@ -771,15 +837,14 @@ export async function searchFollow(s: BalloonState, w: WindSource, zone: Zone, g
     if (!col) break;
     if ((t - s.t) % BRANCH_EVERY_MS === 0) samples.push({ t, lat: x.lat, lon: x.lon, z: x.z, ceiling, col });
     if (x.z <= ground + 200) break; // the plan itself comes down here
-    // Straight down from here, at each planning rate (the planned rate preferred when it lands well inside).
+    // Straight down from here, at each planning rate: the one landing closest to the aim point.
     let pick: FollowOption | null = null;
     for (const rate of [DESCENT_RATE, ...PLAN_RATES.filter((r) => r !== DESCENT_RATE)]) {
       const f = new Flyer(w, { t, lat: x.lat, lon: x.lon, z: x.z }, true, col);
       if (!(await f.vertical(ground, rate, 120))) continue;
       const [tx, ty] = zr.xy(f.p.lat, f.p.lon);
       const o: FollowOption = { cruise: x.z, t, touch: { t: f.p.t, lat: f.p.lat, lon: f.p.lon }, miss: zr.miss(tx, ty), branch: t, alt: x.z, rate };
-      if (!pick || (o.miss <= -zr.margin ? pick.miss > -zr.margin : o.miss < pick.miss && pick.miss > -zr.margin)) pick = o;
-      if (rate === DESCENT_RATE && o.miss <= -zr.margin) break;
+      if (!pick || pickOption([pick, o], zone) === o) pick = o;
     }
     if (pick) direct.push(pick);
     const want = target(t + dt * 500);
@@ -796,7 +861,7 @@ export async function searchFollow(s: BalloonState, w: WindSource, zone: Zone, g
   const latest = (a: FollowOption | null, b: FollowOption | null) => (!a ? b : !b ? a : b.branch > a.branch ? b : a);
   const closer = (a: FollowOption | null, b: FollowOption | null) => (!a ? b : !b ? a : b.miss < a.miss ? b : a);
 
-  // Straight descents: the middle of the last run of moments that land well inside.
+  // Straight descents: in the last run of moments that land well inside, the one closest to the aim point.
   let bestDeep: FollowOption | null = null;
   let inside: FollowOption | null = null;
   let closest: FollowOption | null = null;
@@ -809,7 +874,7 @@ export async function searchFollow(s: BalloonState, w: WindSource, zone: Zone, g
     if (o.miss <= 0) inside = latest(inside, o);
     closest = closer(closest, o);
   }
-  if (lastRun.length) bestDeep = lastRun[Math.floor(lastRun.length / 2)];
+  if (lastRun.length) bestDeep = lastRun.reduce((a, o) => (zr.distLL(o.touch.lat, o.touch.lon) < zr.distLL(a.touch.lat, a.touch.lon) ? o : a));
 
   // Leaving for another level: only worth trying at moments later than the latest straight descent.
   const tried = new Map<number, FollowOption | null>();

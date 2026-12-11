@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approachAltitudes, descentTouchdown, obviousMiss, pickOption, shouldWaveOff, zoneMiss, zoneRadius, type Zone } from "../lib/sim/guidance";
+import { approachAltitudes, descentTouchdown, obviousMiss, pickOption, shouldWaveOff, zoneAim, zoneMiss, zoneRadius, type Zone } from "../lib/sim/guidance";
 import { applyCommand, DEFAULT_PARAMS, initialState, resumeIfDue } from "../lib/sim/balloon";
 
 // ~11 km square around (40, -100).
@@ -78,5 +78,18 @@ describe("landing decisions", () => {
     expect(s.landing?.phase).toBe("following");
     applyCommand(s, { type: "plan", points: [[s.t, 15000]] });
     expect(s.landing).toBeNull(); // a new plan without a zone ends it
+  });
+});
+
+describe("aim point", () => {
+  it("is the centre of a square and stays inside an L-shaped zone", () => {
+    const sq: Zone = [[40, -100], [40, -99.8], [40.2, -99.8], [40.2, -100]];
+    const [la, lo] = zoneAim(sq);
+    expect(la).toBeCloseTo(40.1, 2);
+    expect(lo).toBeCloseTo(-99.9, 2);
+    // An L: the corner mean falls near the notch; the aim point is deep inside one of the arms.
+    const L: Zone = [[40, -100], [40, -99.6], [40.1, -99.6], [40.1, -99.9], [40.4, -99.9], [40.4, -100]];
+    const [a, b] = zoneAim(L);
+    expect(zoneMiss(L, a, b)).toBeLessThan(-4000);
   });
 });

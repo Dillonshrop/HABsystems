@@ -1,6 +1,7 @@
 "use client";
 
 import L from "leaflet";
+import { zoneAim } from "@/lib/sim/guidance";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BalloonDetail, FleetResponse } from "@/lib/ui/types";
 import type { PathPoint } from "@/lib/store/types";
@@ -294,6 +295,17 @@ export default function FleetMap(props: Props) {
     if (el.current) el.current.style.cursor = launchMode || props.zoneDrawing ? "crosshair" : "";
   }, [launchMode, props.zoneDrawing]);
 
+  // The zone's aim point (farthest from every edge): a small crosshair.
+  const aimMarker = (g: L.LayerGroup, zone: [number, number][], col: string) => {
+    const p = zoneAim(zone);
+    L.marker(p, {
+      icon: L.divIcon({ className: "", html: `<svg width="14" height="14" viewBox="0 0 14 14" style="display:block"><circle cx="7" cy="7" r="4" fill="none" stroke="${col}" stroke-width="1.5"/><path d="M7 0v4M7 10v4M0 7h4M10 7h4" stroke="${col}" stroke-width="1.5"/></svg>`, iconSize: [14, 14], iconAnchor: [7, 7] }),
+      keyboard: false,
+    })
+      .bindTooltip("aim point: farthest from every edge", { className: "fc-tip" })
+      .addTo(g);
+  };
+
   // Landing zone: the polygon being drawn (dashed, with its corners), and the selected balloon's active zone
   // with the predicted touchdown.
   const zoneLayer = useRef<L.LayerGroup | null>(null);
@@ -309,6 +321,7 @@ export default function FleetMap(props: Props) {
     if (draft) {
       if (draft.length >= 2) L.polygon(draft, { color: ORANGE, weight: 2, dashArray: "6 4", fillOpacity: 0.12, interactive: false }).addTo(g);
       draft.forEach((p, i) => L.circleMarker(p, { radius: i === 0 ? 5 : 4, color: ORANGE, weight: 2, fillColor: "#0c1622", fillOpacity: 1, interactive: false }).addTo(g));
+      if (draft.length >= 3) aimMarker(g, draft, ORANGE);
       return;
     }
     if (!Lz) return;
@@ -316,6 +329,7 @@ export default function FleetMap(props: Props) {
     L.polygon(Lz.zone, { color: col, weight: 2, fillOpacity: 0.1, interactive: false })
       .bindTooltip("landing zone", { className: "fc-tip", sticky: true })
       .addTo(g);
+    if (Lz.phase !== "landed") aimMarker(g, Lz.zone, col);
     if (Lz.predicted) {
       const p: [number, number] = [Lz.predicted.lat, Lz.predicted.lon];
       L.circleMarker(p, { radius: 6, color: col, weight: 2, fill: false, interactive: false }).addTo(g);

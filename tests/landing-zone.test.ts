@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { standardAtmosphere, type EnvColumn } from "../lib/sim/atmosphere";
 import { applyCommand, DEFAULT_PARAMS, initialState, step, type BalloonState } from "../lib/sim/balloon";
-import { descentTouchdown, landingGuidance, zoneMiss, type WindSource, type Zone } from "../lib/sim/guidance";
+import { descentTouchdown, landingGuidance, zoneAim, zoneMiss, zoneRadius, type WindSource, type Zone } from "../lib/sim/guidance";
 import { envAt } from "../lib/sim/atmosphere";
 
 const M = 60_000;
@@ -64,6 +64,7 @@ describe("landing-zone guidance (full physics, synthetic winds)", () => {
     expect(s.status).toBe("landed");
     expect(s.landing?.phase).toBe("landed");
     expect(zoneMiss(zone, s.lat, s.lon)).toBeLessThanOrEqual(0);
+    { const [a, b] = zoneAim(zone); const d = Math.hypot((s.lat - a) * 111000, (s.lon - b) * 111000 * Math.cos((a * Math.PI) / 180)); process.stderr.write(`aim: touchdown ${(d / 1000).toFixed(1)} km from the aim point (zone radius ${(zoneRadius(zone) / 1000).toFixed(1)} km)\n`); expect(d).toBeLessThan(0.35 * zoneRadius(zone)); }
   }, 120_000);
 
   it("keeps flying the operator's plan and leaves it only when it must", async () => {
@@ -92,6 +93,7 @@ describe("landing-zone guidance (full physics, synthetic winds)", () => {
     expect(leftAt - t0).toBeGreaterThan(7 * H);
     expect(s.status).toBe("landed");
     expect(zoneMiss(zone, s.lat, s.lon)).toBeLessThanOrEqual(0);
+    { const [a, b] = zoneAim(zone); const d = Math.hypot((s.lat - a) * 111000, (s.lon - b) * 111000 * Math.cos((a * Math.PI) / 180)); process.stderr.write(`aim: touchdown ${(d / 1000).toFixed(1)} km from the aim point (zone radius ${(zoneRadius(zone) / 1000).toFixed(1)} km)\n`); expect(d).toBeLessThan(0.35 * zoneRadius(zone)); }
   }, 300_000);
 
   it("rides another wind layer when no straight descent from the plan reaches the zone", async () => {
@@ -114,6 +116,7 @@ describe("landing-zone guidance (full physics, synthetic winds)", () => {
     process.stderr.write(`layer test:\n  ${notes.slice(0, 8).join("\n  ")}\n`);
     expect(s.status).toBe("landed");
     expect(zoneMiss(zone, s.lat, s.lon)).toBeLessThanOrEqual(0);
+    { const [a, b] = zoneAim(zone); const d = Math.hypot((s.lat - a) * 111000, (s.lon - b) * 111000 * Math.cos((a * Math.PI) / 180)); process.stderr.write(`aim: touchdown ${(d / 1000).toFixed(1)} km from the aim point (zone radius ${(zoneRadius(zone) / 1000).toFixed(1)} km)\n`); expect(d).toBeLessThan(0.35 * zoneRadius(zone)); }
   }, 300_000);
 
   it("waves off when the descent is obviously going to miss, climbs back and holds", async () => {
