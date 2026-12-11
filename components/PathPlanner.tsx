@@ -80,6 +80,17 @@ interface Props {
 
 type SoundingsOpt = "auto" | "0" | "1" | "2";
 
+/** Where the forecast's ascent levels off at float ([t, altitude]): the first stretch climbing slower than
+ * 0.5 m/s, well above the ground; null if it doesn't level off in the forecast. */
+function floatPoint(forecast: AltPoint[], ground: number): AltPoint | null {
+  for (let i = 1; i < forecast.length; i++) {
+    const [ta, za] = forecast[i - 1];
+    const [tb, zb] = forecast[i];
+    if (tb > ta && za > ground + 3000 && (zb - za) / ((tb - ta) / 1000) < 0.5) return [ta, za];
+  }
+  return null;
+}
+
 /** What the preview's landing-zone guidance did: when it left the plan, and where it touched down. */
 function landingSummary(L: NonNullable<BalloonDetail["state"]["landing"]>, now: number) {
   const z = (t: number) => `${new Date(t).toISOString().slice(5, 16).replace("T", " ")}Z (T+${((t - now) / H).toFixed(1)}h)`;
@@ -198,7 +209,11 @@ export default function PathPlanner(p: Props) {
     setOrigin(kind ?? (d.state.plan && d.state.plan.source !== "manual" ? "suggested" : "manual"));
     const base = from ?? (activePlan.length ? activePlan : [[now, d.state.alt] as AltPoint]);
     let pts = base.filter(([t]) => t >= now - 5 * 60_000 && t <= t1);
-    if (!pts.length || pts[0][0] > now + 60_000) pts = [[now, Math.round(d.state.alt)], ...pts];
+    // Still climbing after launch: editing starts where it reaches float (forecast), not down at the ground
+    // (a new path still starts at the balloon's present altitude).
+    const float = !from && d.state.status === "ascending" ? floatPoint(forecast, d.state.ground ?? 0) : null;
+    if (float) pts = [float, ...pts.filter(([t]) => t > float[0] + 10 * 60_000)];
+    else if (!pts.length || pts[0][0] > now + 60_000) pts = [[now, Math.round(d.state.alt)], ...pts];
     setDraft(pts.map(([t, z]) => [t, Math.round(z / 50) * 50]));
     // Editing the active plan keeps a resume point the operator plotted (one before the 72 h default).
     const cur = !from ? planResumeAt(d.state) : null;
