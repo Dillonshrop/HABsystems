@@ -124,6 +124,14 @@ export function obviousMiss(zone: Zone) {
   return Math.max(1000, 0.25 * zoneRadius(zone));
 }
 
+/**
+ * A forecast touchdown this close outside the zone is still worth going for: the approach and the descent
+ * re-steer every few minutes on the way, and a real miss still waves off. Same distance as an obvious miss.
+ */
+export function nearMiss(zone: Zone) {
+  return obviousMiss(zone);
+}
+
 /** Margin kept inside the edge when choosing an approach (so drift on the way down still lands inside). */
 export function insideMargin(zone: Zone) {
   return Math.min(1500, 0.3 * zoneRadius(zone));
@@ -653,6 +661,8 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
   }
   const ground = L.zoneGround;
   const km = (m: number) => (m / 1000).toFixed(1);
+  const near = nearMiss(L.zone);
+  const lands = (miss: number) => (miss <= 0 ? "lands inside the zone" : `lands ${km(miss)} km outside the zone (close enough: steering in on the way down)`);
 
   if (L.phase === "following") {
     // Looked again shortly before leaving the plan (the forecast too): from where it really is by then.
@@ -662,7 +672,7 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
       const what = s.plan && s.plan.source !== "auto" ? "the plan" : "autonomous flight";
       const best = await searchFollow(s, w, L.zone, ground);
       const ownPlan = !!s.plan && s.plan.source !== "auto";
-      if (best && best.miss > 0 && ownPlan) {
+      if (best && best.miss > near && ownPlan) {
         // No way in from the operator's plan: keep flying it, and keep looking.
         L.branchAt = null;
         L.descentAt = null;
@@ -672,13 +682,13 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
         L.branchAt = best.branch;
         L.cruise = best.cruise;
         L.rate = best.rate ?? DESCENT_RATE;
-        L.descentAt = best.miss <= 0 ? best.t : null;
+        L.descentAt = best.miss <= near ? best.t : null;
         L.predicted = { ...best.touch, miss: Math.max(0, best.miss) };
         const leave = best.branch <= s.t + CHECK_MS ? "leaving it now" : `leaving it at ${fmtZ(best.branch)}`;
         const how = Math.abs(best.cruise - best.alt) < 200 && best.t - best.branch < 15 * MIN ? "descending from there" : `for ${Math.round(best.cruise)} m, descent at ${fmtZ(best.t)}`;
         L.note =
-          best.miss <= 0
-            ? `following ${what}; ${leave} ${how}: lands inside the zone`
+          best.miss <= near
+            ? `following ${what}; ${leave} ${how}: ${lands(best.miss)}`
             : `no way into the zone from ${what} in the next ${FOLLOW_H} h; ${leave} to steer as close as possible (${km(best.miss)} km at best)`;
       } else {
         L.branchAt = null;
@@ -701,11 +711,11 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
       if (best) {
         L.cruise = best.cruise;
         L.rate = best.rate ?? DESCENT_RATE;
-        L.descentAt = best.miss <= 0 ? best.t : null;
+        L.descentAt = best.miss <= near ? best.t : null;
         L.predicted = { ...best.touch, miss: Math.max(0, best.miss) };
         L.note =
-          best.miss <= 0
-            ? `approach at ${Math.round(best.cruise)} m, descent at ${fmtZ(best.t)}: touchdown inside the zone`
+          best.miss <= near
+            ? `approach at ${Math.round(best.cruise)} m, descent at ${fmtZ(best.t)}: ${best.miss <= 0 ? "touchdown inside the zone" : `touchdown ${km(best.miss)} km outside the zone (close enough: steering in on the way down)`}`
             : `no touchdown inside the zone in the next ${BRANCH_H} h; steering as close as possible (${km(best.miss)} km at best)`;
         const target = s.plan && !s.plan.terrainRisk ? (s.plan.points.at(-1)?.[1] ?? NaN) : NaN;
         if (!(Math.abs(target - best.cruise) <= 50)) approachPlan(s, best.cruise);
