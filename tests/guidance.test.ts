@@ -40,9 +40,10 @@ describe("landing decisions", () => {
     expect(pickOption([opts[0], { ...opts[0], cruise: 9000, miss: 800 }], zone)!.cruise).toBe(9000);
   });
 
-  it("waves off an obvious miss only with height in hand", () => {
+  it("waves off an obvious miss only at the last call, with height in hand", () => {
     const big = obviousMiss(zone) + 500;
-    expect(shouldWaveOff(zone, big, 5000)).toBe(true);
+    expect(shouldWaveOff(zone, big, 5000)).toBe(false); // high up: keeps coming down and steering in
+    expect(shouldWaveOff(zone, big, 2500)).toBe(true); // last call
     expect(shouldWaveOff(zone, big, 1000)).toBe(false); // committed
     expect(shouldWaveOff(zone, 200, 5000)).toBe(false); // within tolerance
   });

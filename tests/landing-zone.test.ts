@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { standardAtmosphere, type EnvColumn } from "../lib/sim/atmosphere";
 import { applyCommand, DEFAULT_PARAMS, initialState, step, type BalloonState } from "../lib/sim/balloon";
-import { descentTouchdown, landingGuidance, zoneAim, zoneMiss, zoneRadius, type WindSource, type Zone } from "../lib/sim/guidance";
+import { descentTouchdown, landingGuidance, shouldWaveOff, zoneAim, zoneMiss, zoneRadius, type WindSource, type Zone } from "../lib/sim/guidance";
 import { envAt } from "../lib/sim/atmosphere";
 
 const M = 60_000;
@@ -134,6 +134,15 @@ describe("landing-zone guidance (full physics, synthetic winds)", () => {
     expect(zoneMiss(zone, s.lat, s.lon)).toBeLessThanOrEqual(0);
     { const [a, b] = zoneAim(zone); const d = Math.hypot((s.lat - a) * 111000, (s.lon - b) * 111000 * Math.cos((a * Math.PI) / 180)); process.stderr.write(`aim: touchdown ${(d / 1000).toFixed(1)} km from the aim point (zone radius ${(zoneRadius(zone) / 1000).toFixed(1)} km)\n`); expect(d).toBeLessThan(0.35 * zoneRadius(zone)); }
   }, 300_000);
+
+  it("waves off only when way off high up, or still missing at the last call", () => {
+    const zone = zoneAt(40, -100); // ~10 km radius
+    expect(shouldWaveOff(zone, 3000, 8000)).toBe(false); // a couple of km off, high: keep coming down
+    expect(shouldWaveOff(zone, 25_000, 8000)).toBe(true); // way off: not worth it
+    expect(shouldWaveOff(zone, 5000, 2500)).toBe(true); // last call and still clearly out (> 25 % of the radius)
+    expect(shouldWaveOff(zone, 500, 2500)).toBe(false); // last call, close enough
+    expect(shouldWaveOff(zone, 25_000, 1200)).toBe(false); // committed
+  });
 
   it("waves off when the descent is obviously going to miss, climbs back and holds", async () => {
     let col = column(shear);

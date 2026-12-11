@@ -209,9 +209,23 @@ export function pickOption(options: Option[], zone: Zone, current?: number | nul
   return options.length ? rank(options, zone, current)[0] : null;
 }
 
-/** Wave off: still above the commit height and the touchdown will obviously miss. */
+/** m above the zone's ground: the last call. Above it only a touchdown WAY off waves off; the descent keeps
+ * steering in, and the forecast touchdown usually walks back as it gets lower and the winds are better known. */
+export const LAST_CALL_AGL = 3000;
+
+/** A touchdown this far outside the zone is way off: not worth coming down for at all. */
+export function wayOff(zone: Zone) {
+  return Math.max(10_000, zoneRadius(zone));
+}
+
+/**
+ * Wave off (only with height to recover, above the commit height):
+ * - high in the descent, only when the touchdown is WAY off;
+ * - at the last call (below LAST_CALL_AGL), when it still obviously misses.
+ */
 export function shouldWaveOff(zone: Zone, miss: number, agl: number) {
-  return agl > COMMIT_AGL && miss > obviousMiss(zone);
+  if (agl <= COMMIT_AGL) return false;
+  return miss > wayOff(zone) || (agl <= LAST_CALL_AGL && miss > obviousMiss(zone));
 }
 
 // ---------------------------------------------------------------- flying profiles through the forecast
@@ -775,7 +789,10 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
     L.descentAt = best.t;
     L.rate = rate;
     descentPlan(s, ground, best.cruise, best.t, rate);
-    const where = best.miss <= 0 ? "touchdown inside the zone" : `touchdown ${km(best.miss)} km outside`;
+    const where =
+      best.miss <= 0
+        ? "touchdown inside the zone"
+        : `touchdown ${km(best.miss)} km outside${agl > LAST_CALL_AGL && best.miss > obviousMiss(L.zone) ? `: still coming down and steering in (last call at ${Math.round((ground + LAST_CALL_AGL) / 100) * 100} m)` : ""}`;
     L.note = pause
       ? `final descent: pausing at ${Math.round(best.cruise)} m until ${fmtZ(best.t)} to steer; ${where}`
       : `final descent at ${rate} m/s${agl <= COMMIT_AGL ? " (committed)" : ""}: ${where}`;
