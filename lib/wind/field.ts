@@ -138,6 +138,20 @@ export class WindField {
     }
     need = need.filter((k) => stale(this.nodes.get(k)));
     if (!need.length) return;
+    // Forecasts run side by side: a node another one is already fetching is waited for, not fetched twice.
+    const waits = [...new Set(need.map((k) => this.inflight.get(k)).filter((p): p is Promise<void> => !!p))];
+    need = need.filter((k) => !this.inflight.has(k));
+    if (need.length) {
+      const job = this.fetch(need);
+      for (const k of need) this.inflight.set(k, job);
+      waits.push(job.finally(() => need.forEach((k) => this.inflight.get(k) === job && this.inflight.delete(k))));
+    }
+    await Promise.all(waits);
+  }
+
+  private inflight = new Map<string, Promise<void>>();
+
+  private async fetch(need: string[]) {
     // Missing nodes first; stale-but-present ones can wait if the request budget runs out.
     need.sort((a, b) => Number(this.nodes.has(a)) - Number(this.nodes.has(b)));
     let fresh: WindNode[] = [];

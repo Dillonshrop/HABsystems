@@ -797,21 +797,30 @@ async function repredict(
   const runs = (await store.getMeta<Record<string, number>>("model_runs")) ?? {};
   cmds ??= await store.getQueuedCommands(recs.map((r) => r.id));
   const queued = cmds.filter((c) => c.status === "queued");
+  // Several at a time (oldest first): most of a forecast is waiting on winds, terrain and the store, and one
+  // slow balloon then holds up only its own lane instead of every balloon queued behind it.
+  const todo = recs.filter((r) => r.state.status !== "landed");
   let n = 0;
-  for (const r of recs) {
-    if (r.state.status === "landed") continue;
-    if (Date.now() > deadline) break;
-    try {
-      r.prediction = await predict(r, field, queued, runs[PRED_RUN_MODEL] ?? null, withSuggestions, false, deadline);
-      // What the ground expects from here: kept only from forecasts made while it was hearing the balloon.
-      if (r.lastPacket && Date.now() - r.lastPacket.t < FRESH_PACKET_MS) r.state.predLanding = landingOf(r.prediction.path, r.prediction.horizonH);
-      n++;
-    } catch (e) {
-      console.error(`prediction failed for ${r.id}:`, (e as Error).message);
+  const lane = async () => {
+    for (let r = todo.shift(); r; r = todo.shift()) {
+      if (Date.now() > deadline) return;
+      const t0 = Date.now();
+      try {
+        r.prediction = await predict(r, field, queued, runs[PRED_RUN_MODEL] ?? null, withSuggestions, false, deadline);
+        // What the ground expects from here: kept only from forecasts made while it was hearing the balloon.
+        if (r.lastPacket && Date.now() - r.lastPacket.t < FRESH_PACKET_MS) r.state.predLanding = landingOf(r.prediction.path, r.prediction.horizonH);
+        n++;
+      } catch (e) {
+        console.error(`prediction failed for ${r.id} after ${((Date.now() - t0) / 1000).toFixed(1)} s:`, (e as Error).message);
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(PREDICT_LANES, todo.length) }, lane));
   return n;
 }
+
+/** Forecasts computed side by side in one tick. */
+const PREDICT_LANES = 4;
 
 // ---------------------------------------------------------------- 15-minute weather poll
 
