@@ -8,6 +8,10 @@ import { solarElevation } from "@/lib/sim/solar";
 import { planResumeAt } from "@/lib/sim/balloon";
 import { areaColor, hitsAlong, type Indexed } from "@/lib/ui/airspace";
 import { PHASE_TEXT } from "./MissionPanel";
+import { parseKmlZones } from "@/lib/ui/kml";
+
+/** Most landing zones one plan may offer (the server's limit). */
+const MAX_ZONES = 10;
 
 /**
  * Altitude-vs-time flight planner (wide sheet over the map).
@@ -76,6 +80,9 @@ interface Props {
   setZone: (z: [number, number][] | null) => void;
   zoneDrawing: boolean;
   setZoneDrawing: (v: boolean) => void;
+  /** Landing zones from a KML file (several: it lands in whichever works best), alongside a drawn one. */
+  zoneFile: { name: string; zones: [number, number][][]; names: string[] } | null;
+  setZoneFile: (z: { name: string; zones: [number, number][][]; names: string[] } | null) => void;
   /** The draft's overfly points ([lat, lon], in order; null = not editing), added on the map while poiPlacing. */
   pois: [number, number][] | null;
   setPois: (z: [number, number][] | null) => void;
@@ -101,7 +108,9 @@ function landingSummary(L: NonNullable<BalloonDetail["state"]["landing"]>, now: 
   const z = (t: number) => `${new Date(t).toISOString().slice(5, 16).replace("T", " ")}Z (T+${((t - now) / H).toFixed(1)}h)`;
   if (L.phase === "following") return L.note;
   const left = L.branchAt != null ? `leaves the plan ${z(L.branchAt)} · ` : "";
-  return `${left}${L.note}${L.phase === "landed" && L.predicted ? ` ${z(L.predicted.t)}` : ""}`;
+  const n = L.zones?.length ?? 0;
+  const which = n > 1 ? ` · zone ${L.zones!.findIndex((x) => JSON.stringify(x) === JSON.stringify(L.zone)) + 1} of ${n}` : "";
+  return `${left}${L.note}${L.phase === "landed" && L.predicted ? ` ${z(L.predicted.t)}` : ""}${which}`;
 }
 
 /** How close it gets to each overfly point (passed: as flown; the rest: the best it found). */
@@ -246,7 +255,11 @@ export default function PathPlanner(p: Props) {
     setTerrainAccepted(!from && d.state.plan?.source === "manual" && d.state.plan.terrainRisk === true);
     // A landing under way stays on the new draft (remove it with ✕ LANDING ZONE).
     const Lz = d.state.landing;
-    p.setZone(Lz && (Lz.phase === "following" || Lz.phase === "approach" || Lz.phase === "descent") ? Lz.zone : null);
+    const going = !!Lz && (Lz.phase === "following" || Lz.phase === "approach" || Lz.phase === "descent");
+    // Several zones (from a KML) stay as the zone set; a single one as the drawn zone.
+    const many = going && Lz!.zones && Lz!.zones.length > 1;
+    p.setZone(going && !many ? Lz!.zone : null);
+    p.setZoneFile(many ? { name: "active plan", zones: Lz!.zones!, names: Lz!.zones!.map(() => "") } : null);
     p.setZoneDrawing(false);
     // So do overfly points not yet passed (remove them with ✕ OVERFLY).
     const O = d.state.overfly;
@@ -351,11 +364,28 @@ export default function PathPlanner(p: Props) {
   const terrainConflicts = origin === "manual" ? (liveTerrain?.conflicts ?? []) : [];
   const { zone, setZone, zoneDrawing, setZoneDrawing } = p;
   const zoneReady = !!zone && zone.length >= 3 && !zoneDrawing;
+  const { zoneFile, setZoneFile } = p;
+  // Every zone it may land in: the drawn one first, then the file's.
+  const allZones = [...(zoneReady ? [zone!] : []), ...(zoneFile?.zones ?? [])].slice(0, MAX_ZONES);
+  const zonesArg = allZones.length ? allZones : undefined;
+  const zoneInput = useRef<HTMLInputElement>(null);
+  const loadKml = async (f: File) => {
+    try {
+      const text = await f.text();
+      const got = parseKmlZones(text);
+      if (got.zones.length > MAX_ZONES) throw new Error(`${got.zones.length} polygons in the file; at most ${MAX_ZONES}`);
+      setZoneFile({ name: f.name, zones: got.zones, names: got.names });
+      setZoneDrawing(false);
+      setMsg({ ok: true, text: `${got.zones.length} landing zone${got.zones.length > 1 ? "s" : ""} from ${f.name}${got.skipped ? ` (${got.skipped} left out: under 3 corners)` : ""}` });
+    } catch (e) {
+      setMsg({ ok: false, text: `${f.name}: ${(e as Error).message}` });
+    }
+  };
   const { pois, setPois, poiPlacing, setPoiPlacing } = p;
   const poiReady = !!pois && pois.length >= 1 && !poiPlacing;
   const uplinkPlan = async (terrainRisk: boolean) => {
-    const what = (origin === "suggested" ? "Autonomous (suggested) plan" : terrainRisk ? "Manual plan (terrain avoidance OFF)" : "Manual plan") + (zoneReady ? " with landing zone" : "") + (poiReady ? ` with ${pois!.length} overfly point${pois!.length > 1 ? "s" : ""}` : "");
-    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zone: zoneReady ? zone : undefined, pois: poiReady ? pois : undefined }, `${what} queued for the next pass`)) setMode("view");
+    const what = (origin === "suggested" ? "Autonomous (suggested) plan" : terrainRisk ? "Manual plan (terrain avoidance OFF)" : "Manual plan") + (allZones.length > 1 ? ` with ${allZones.length} landing zones` : allZones.length ? " with landing zone" : "") + (poiReady ? ` with ${pois!.length} overfly point${pois!.length > 1 ? "s" : ""}` : "");
+    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zones: zonesArg, pois: poiReady ? pois : undefined }, `${what} queued for the next pass`)) setMode("view");
   };
   // A manual line through mountainous terrain keeps terrain avoidance on unless the operator accepted the
   // crash risk on the terrain banner.
@@ -448,10 +478,10 @@ export default function PathPlanner(p: Props) {
       return;
     }
     // Crash risk accepted: the preview flies the line as drawn (into the ground, if that is where it goes).
-    live.current.want = JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, terrainRisk: origin === "manual" && terrainAccepted, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zone: zoneReady ? zone : undefined, pois: poiReady ? pois : undefined });
+    live.current.want = JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, terrainRisk: origin === "manual" && terrainAccepted, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zones: zonesArg, pois: poiReady ? pois : undefined });
     const id = setTimeout(sendLive, 40);
     return () => clearTimeout(id);
-  }, [mode, draft, aggressive, origin, terrainAccepted, resumeAt, terminateAt, zoneReady, zone, poiReady, pois, p.canCommand, p.preview, sendLive]);
+  }, [mode, draft, aggressive, origin, terrainAccepted, resumeAt, terminateAt, zoneReady, zone, zoneFile, poiReady, pois, p.canCommand, p.preview, sendLive]);
   useEffect(() => () => live.current.ctl?.abort(), []);
   const { onPreviewPath } = p;
   useEffect(() => onPreviewPath?.(mode === "plan" ? livePath : null), [livePath, mode, onPreviewPath]);
@@ -660,6 +690,38 @@ export default function PathPlanner(p: Props) {
                 + LANDING ZONE
               </button>
             )}
+            {zoneFile ? (
+              <>
+                <span
+                  className="k"
+                  style={{ textTransform: "none", color: "#ff9f43" }}
+                  title={`It may land in any of these and picks the one it gets into best (well inside, then the one that lets it fly this plan longest)${zoneFile.names.some(Boolean) ? `: ${zoneFile.names.map((n, i) => n || `zone ${i + 1}`).join(", ")}` : ""}`}
+                >
+                  {zoneFile.zones.length} zone{zoneFile.zones.length > 1 ? "s" : ""} · {zoneFile.name}
+                </span>
+                <button className="btn ghost" onClick={() => setZoneFile(null)} title="Remove the zones from the file">✕ ZONES</button>
+              </>
+            ) : (
+              <button
+                className="btn"
+                style={{ borderColor: "#ff9f43", color: "#ff9f43" }}
+                onClick={() => zoneInput.current?.click()}
+                title={`Load landing zones from a KML file (polygons, up to ${MAX_ZONES}). With several, the balloon picks the one it can land in best.`}
+              >
+                KML ZONES
+              </button>
+            )}
+            <input
+              ref={zoneInput}
+              type="file"
+              accept=".kml,application/vnd.google-earth.kml+xml"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) loadKml(f);
+              }}
+            />
             {poiPlacing ? (
               <>
                 <span className="k" style={{ textTransform: "none", color: "#39d0ff" }}>
@@ -710,7 +772,7 @@ export default function PathPlanner(p: Props) {
         <button className="btn ghost" onClick={p.onClose} aria-label="Close planner">x</button>
       </div>
 
-      {mode === "plan" && zoneReady && liveLanding && (
+      {mode === "plan" && allZones.length > 0 && liveLanding && (
         <div className="k" style={{ textTransform: "none", color: liveLanding.phase === "landed" && liveLanding.predicted && liveLanding.predicted.miss <= 0 ? "#ff9f43" : "#f2d43a", margin: "0 0 6px" }}>
           LANDING ZONE (preview) · {landingSummary(liveLanding, now)}
         </div>

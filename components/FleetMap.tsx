@@ -38,6 +38,8 @@ interface Props {
   zoneDraft?: [number, number][] | null;
   /** Drawing the draft's zone: map clicks add corners. */
   zoneDrawing?: boolean;
+  /** The planner draft's other landing zones (from a KML file): it may land in any of them. */
+  zoneSet?: [number, number][][] | null;
   onZonePoint?: (p: [number, number]) => void;
   /** Overfly points (planner only: the draft's, or the active ones with how many are passed). */
   pois?: { points: [number, number][]; passed?: number } | null;
@@ -353,7 +355,15 @@ export default function FleetMap(props: Props) {
     const draft = props.zoneDraft;
     const Lz = props.landing;
     const ORANGE = "#ff9f43";
-    if (draft) {
+    const set = props.zoneSet ?? [];
+    set.forEach((z, i) => {
+      L.polygon(z, { color: ORANGE, weight: 2, dashArray: "6 4", fillOpacity: 0.1, interactive: true, bubblingMouseEvents: true })
+        .bindTooltip(`landing zone ${i + 1} of ${set.length}`, { className: "fc-tip", sticky: true })
+        .addTo(g);
+      aimMarker(g, z, ORANGE);
+    });
+    if (draft || set.length) {
+      if (!draft) return;
       if (draft.length >= 2) L.polygon(draft, { color: ORANGE, weight: 2, dashArray: "6 4", fillOpacity: 0.12, interactive: false }).addTo(g);
       draft.forEach((p, i) => L.circleMarker(p, { radius: i === 0 ? 5 : 4, color: ORANGE, weight: 2, fillColor: "#0c1622", fillOpacity: 1, interactive: false }).addTo(g));
       if (draft.length >= 3) aimMarker(g, draft, ORANGE);
@@ -361,8 +371,17 @@ export default function FleetMap(props: Props) {
     }
     if (!Lz) return;
     const col = Lz.phase === "waved_off" ? "#f2d43a" : Lz.phase === "landed" ? "#8a96a3" : ORANGE;
-    L.polygon(Lz.zone, { color: col, weight: 2, fillOpacity: 0.1, interactive: false })
-      .bindTooltip("landing zone", { className: "fc-tip", sticky: true })
+    // Several zones: the others faint, the one it is steering for (or landed in) solid.
+    const all = Lz.zones && Lz.zones.length > 1 ? Lz.zones : [];
+    all.forEach((z, i) => {
+      if (z === Lz.zone || JSON.stringify(z) === JSON.stringify(Lz.zone)) return;
+      L.polygon(z, { color: col, weight: 1, opacity: 0.5, dashArray: "4 4", fillOpacity: 0.04 })
+        .bindTooltip(`landing zone ${i + 1} of ${all.length} (not chosen)`, { className: "fc-tip", sticky: true })
+        .addTo(g);
+    });
+    const at = all.findIndex((z) => JSON.stringify(z) === JSON.stringify(Lz.zone));
+    L.polygon(Lz.zone, { color: col, weight: 2, fillOpacity: 0.1 })
+      .bindTooltip(all.length ? `landing zone ${at + 1} of ${all.length} (chosen)` : "landing zone", { className: "fc-tip", sticky: true })
       .addTo(g);
     if (Lz.phase !== "landed") aimMarker(g, Lz.zone, col);
     if (Lz.predicted) {
@@ -374,7 +393,7 @@ export default function FleetMap(props: Props) {
         interactive: false,
       }).addTo(g);
     }
-  }, [props.zoneDraft, props.landing]);
+  }, [props.zoneDraft, props.zoneSet, props.landing]);
 
   // Basemap: Esri dark gray canvas (navy-tinted), or Esri World Imagery with the dark-gray canvas's
   // reference labels: soft place names and faint country lines, no bright borders or county lines.

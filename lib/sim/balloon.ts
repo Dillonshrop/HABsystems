@@ -761,11 +761,11 @@ export type Command =
   | { type: "ballast"; grams: number }
   | { type: "hold"; altitude: number; band?: number; aggressive?: boolean }
   | { type: "release_hold" }
-  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean; resumeAt?: number; terminateAt?: number; zone?: [number, number][]; pois?: [number, number][] }
+  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean; resumeAt?: number; terminateAt?: number; zone?: [number, number][]; zones?: [number, number][][]; pois?: [number, number][] }
   | { type: "auto"; soundings?: 0 | 1 | 2 | null; cruise?: number | null }
   | { type: "soundings"; perDay: 0 | 1 | 2 | null } // autonomous soundings per day; doesn't change the mode
   | { type: "terminate" }
-  | { type: "land"; zone: [number, number][] }; // land in this polygon ([lat, lon] vertices), branching off the present flight as late as it can
+  | { type: "land"; zone: [number, number][]; zones?: [number, number][][] }; // land in this polygon ([lat, lon] vertices), branching off the present flight as late as it can
 
 export function applyCommand(s: BalloonState, c: Command) {
   // A new flight mode ends landing-zone guidance (vent / ballast / soundings don't).
@@ -807,7 +807,7 @@ export function applyCommand(s: BalloonState, c: Command) {
       if (s.auto) s.auto.enabled = false;
       s.holdClock = 30;
       // A plan with a landing zone: fly the plan, and leave it only when it must, to land in the zone.
-      if (c.zone && c.zone.length >= 3) s.landing = newLanding(s, c.zone);
+      if (c.zone && c.zone.length >= 3) s.landing = newLanding(s, c.zone, c.zones);
       // Overfly points: pass as close as it can to each, in order, then back on this plan.
       if (c.pois && c.pois.length) s.overfly = newOverfly(s, c.pois);
       break;
@@ -833,14 +833,16 @@ export function applyCommand(s: BalloonState, c: Command) {
       break;
     case "land":
       // Keeps flying whatever it is flying (plan or autonomy); guidance picks the moment to leave it.
-      s.landing = newLanding(s, c.zone);
+      s.landing = newLanding(s, c.zone, c.zones);
       break;
   }
 }
 
-function newLanding(s: BalloonState, zone: [number, number][]): import("./guidance").LandingState {
+/** zones: several zones it may land in (it picks); zone is the first of them. */
+function newLanding(s: BalloonState, zone: [number, number][], zones?: [number, number][][]): import("./guidance").LandingState {
   return {
     zone,
+    ...(zones && zones.length > 1 ? { zones, zoneGrounds: zones.map(() => null) } : {}),
     phase: "following",
     since: s.t,
     cruise: null,

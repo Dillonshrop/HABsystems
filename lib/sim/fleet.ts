@@ -1010,7 +1010,26 @@ function clampNum(x: unknown, lo: number, hi: number, def: number) {
   return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
 }
 
-/** A landing-zone polygon from a request: 3–40 [lat, lon] corners, ~600 m to ~1000 km across. */
+/** Most landing zones one plan may offer (a KML with several polygons). */
+export const MAX_ZONES = 10;
+
+/** The zones of a request: `zones` (several, it picks) or `zone` (one). The first is the zone it starts with. */
+function parseZones(b: Record<string, unknown>): { zone: [number, number][]; zones?: [number, number][][] } | null {
+  if (Array.isArray(b.zones) && b.zones.length) {
+    if (b.zones.length > MAX_ZONES) throw new Error(`at most ${MAX_ZONES} landing zones`);
+    const zones = (b.zones as unknown[]).map((z, i) => {
+      try {
+        return parseZone(z);
+      } catch (e) {
+        throw new Error(`landing zone ${i + 1}: ${(e as Error).message}`);
+      }
+    });
+    return zones.length > 1 ? { zone: zones[0], zones } : { zone: zones[0] };
+  }
+  return b.zone != null ? { zone: parseZone(b.zone) } : null;
+}
+
+/** A landing-zone polygon from a request: 3–200 [lat, lon] corners, ~600 m to ~1000 km across. */
 function parseZone(x: unknown): [number, number][] {
   const raw = Array.isArray(x) ? (x as unknown[]) : [];
   const zone = raw
@@ -1018,7 +1037,7 @@ function parseZone(x: unknown): [number, number][] {
     .map((p) => [clampNum(p[0], -85, 85, NaN), clampNum(p[1], -180, 180, NaN)] as [number, number])
     .filter(([la, lo]) => Number.isFinite(la) && Number.isFinite(lo))
     .map(([la, lo]) => [+la.toFixed(5), +lo.toFixed(5)] as [number, number])
-    .slice(0, 40);
+    .slice(0, 200);
   if (zone.length < 3) throw new Error("a landing zone needs at least 3 points");
   const r = zoneRadius(zone);
   if (r < 300) throw new Error("the landing zone is too small (draw it at least ~600 m across)");
@@ -1057,7 +1076,7 @@ export function parseCommand(body: unknown): Command {
         aggressive: b.aggressive === true,
         source: b.source === "suggested" ? "suggested" : "manual",
         terrainRisk: b.terrainRisk === true,
-        ...(b.zone != null ? { zone: parseZone(b.zone) } : {}),
+        ...(parseZones(b) ?? {}),
         ...(b.pois != null && (b.pois as unknown[]).length ? { pois: parsePois(b.pois) } : {}),
       };
     }
@@ -1072,7 +1091,7 @@ export function parseCommand(body: unknown): Command {
     case "terminate":
       return { type: "terminate" };
     case "land":
-      return { type: "land", zone: parseZone(b.zone) };
+      return { type: "land", ...(parseZones(b) ?? { zone: parseZone(b.zone) }) };
     default:
       throw new Error("unknown command type");
   }
@@ -1243,7 +1262,7 @@ function divergence(a: Command, b: Command, state: BalloonState, deliverAt: numb
   if (a.type !== "plan" || b.type !== "plan") return deliverAt;
   // A landing zone: where it branches off depends on the whole plan ahead, so the whole flight is redone.
   // So do overfly points.
-  if (a.zone || b.zone || state.landing || a.pois || b.pois || state.overfly) return deliverAt;
+  if (a.zone || b.zone || a.zones || b.zones || state.landing || a.pois || b.pois || state.overfly) return deliverAt;
   if (!!a.aggressive !== !!b.aggressive || !!a.terrainRisk !== !!b.terrainRisk || (a.source ?? "manual") !== (b.source ?? "manual") || (a.band ?? 800) !== (b.band ?? 800)) return deliverAt;
   const norm = (c: typeof a) => {
     const x = structuredClone(state);
@@ -1429,7 +1448,7 @@ export function publicDetail<T extends { state: BalloonState; commands: CommandR
   const { overfly: _o, landing: _l, ...state } = d.state;
   const commands = d.commands.map((c) => {
     if ((c.command.type === "plan" && (c.command.pois || c.command.zone)) || c.command.type === "land") {
-      const { pois: _p, zone: _z, ...command } = c.command as Command & { pois?: unknown; zone?: unknown };
+      const { pois: _p, zone: _z, zones: _zs, ...command } = c.command as Command & { pois?: unknown; zone?: unknown; zones?: unknown };
       return { ...c, command: command as Command };
     }
     return c;

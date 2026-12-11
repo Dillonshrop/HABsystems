@@ -67,6 +67,22 @@ describe("landing-zone guidance (full physics, synthetic winds)", () => {
     { const [a, b] = zoneAim(zone); const d = Math.hypot((s.lat - a) * 111000, (s.lon - b) * 111000 * Math.cos((a * Math.PI) / 180)); process.stderr.write(`aim: touchdown ${(d / 1000).toFixed(1)} km from the aim point (zone radius ${(zoneRadius(zone) / 1000).toFixed(1)} km)\n`); expect(d).toBeLessThan(0.35 * zoneRadius(zone)); }
   }, 120_000);
 
+  it("with several zones, picks one it can reach and lands in it", async () => {
+    const col = column(shear);
+    const colNow = () => col;
+    const s = floating(colNow);
+    // Zone 1: far to the west (upwind, out of reach). Zone 2: the reachable one from the first test.
+    const far = zoneAt(s.lat, s.lon - 3);
+    const good = zoneAt(s.lat + 0.36, s.lon + 2.9);
+    applyCommand(s, { type: "land", zone: far, zones: [far, good] });
+    expect(s.landing?.zones?.length).toBe(2);
+    await fly(s, source(colNow), colNow, 30);
+    expect(s.status).toBe("landed");
+    expect(s.landing?.phase).toBe("landed");
+    expect(s.landing?.zone).toEqual(good);
+    expect(zoneMiss(good, s.lat, s.lon)).toBeLessThanOrEqual(0);
+  }, 120_000);
+
   it("keeps flying the operator's plan and leaves it only when it must", async () => {
     const col = column(shear);
     const colNow = () => col;

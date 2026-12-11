@@ -43,6 +43,8 @@ export default function Ops() {
   // The planner draft's landing zone, and whether map clicks are adding its corners.
   const [zoneDraft, setZoneDraft] = useState<[number, number][] | null>(null);
   const [zoneDrawing, setZoneDrawing] = useState(false);
+  /** Landing zones loaded from a KML file (or the active plan's several zones), offered alongside a drawn one. */
+  const [zoneFile, setZoneFile] = useState<{ name: string; zones: [number, number][][]; names: string[] } | null>(null);
   // The planner draft's overfly points (null: not editing), and whether map clicks are adding them.
   const [poiDraft, setPoiDraft] = useState<[number, number][] | null>(null);
   const [poiPlacing, setPoiPlacing] = useState(false);
@@ -286,6 +288,7 @@ export default function Ops() {
   useEffect(() => {
     setDetail(null);
     setZoneDraft(null);
+    setZoneFile(null);
     setZoneDrawing(false);
     setPoiDraft(null);
     setPoiPlacing(false);
@@ -398,6 +401,7 @@ export default function Ops() {
         onPickLaunch={setLaunchPoint}
         zoneDraft={plannerOpen ? zoneDraft : null}
         zoneDrawing={plannerOpen && zoneDrawing}
+        zoneSet={plannerOpen ? (zoneFile?.zones ?? null) : null}
         onZonePoint={(p) => setZoneDraft((z) => (z && z.length < 40 ? [...z, p] : z))}
         pois={plannerOpen ? (poiDraft ? { points: poiDraft } : activeOverfly ? { points: activeOverfly.points, passed: activeOverfly.next } : null) : null}
         poiPlacing={plannerOpen && poiPlacing}
@@ -557,6 +561,8 @@ export default function Ops() {
           onPreviewPath={setPreviewPath}
           zone={zoneDraft}
           setZone={setZoneDraft}
+          zoneFile={zoneFile}
+          setZoneFile={setZoneFile}
           zoneDrawing={zoneDrawing}
           setZoneDrawing={setZoneDrawing}
           pois={poiDraft}

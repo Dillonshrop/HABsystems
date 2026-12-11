@@ -23,7 +23,12 @@ export type Zone = [number, number][];
 export type LandingPhase = "following" | "approach" | "descent" | "waved_off" | "landed";
 
 export interface LandingState {
+  /** The zone it is steering for (one of `zones` when there are several). */
   zone: Zone;
+  /** Every zone it may land in (from a KML with several polygons); it picks the one that works best. */
+  zones?: Zone[];
+  /** m, ground height in each of `zones` (looked up once). */
+  zoneGrounds?: (number | null)[];
   phase: LandingPhase;
   since: number; // ms, phase start
   cruise: number | null; // m, approach altitude chosen
@@ -642,9 +647,12 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
   if (!L || s.status === "terminated" || latex) return;
   if (s.status === "landed") {
     if (L.phase !== "landed") {
-      const miss = zoneMiss(L.zone, s.lat, s.lon);
+      // Inside any of its zones counts.
+      const zone = (L.zones?.length ? L.zones : [L.zone]).reduce((a, z) => (zoneMiss(z, s.lat, s.lon) < zoneMiss(a, s.lat, s.lon) ? z : a));
+      const miss = zoneMiss(zone, s.lat, s.lon);
       s.landing = {
         ...L,
+        zone,
         phase: "landed",
         since: s.t,
         predicted: { t: s.t, lat: s.lat, lon: s.lon, miss: Math.max(0, miss) },
@@ -654,14 +662,12 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
     return;
   }
   if (L.phase === "waved_off" || L.phase === "landed") return;
-  if (L.zoneGround == null) {
-    const [clat, clon] = zoneCenter(L.zone);
-    const g = await w.ground([{ lat: clat, lon: clon }, ...L.zone.map(([lat, lon]) => ({ lat, lon }))]);
-    L.zoneGround = Math.max(0, ...g.filter((z) => Number.isFinite(z)));
-  }
-  const ground = L.zoneGround;
+  if (L.zoneGround == null) L.zoneGround = await zoneGroundOf(w, L.zone);
+  let ground = L.zoneGround;
   const km = (m: number) => (m / 1000).toFixed(1);
-  const near = nearMiss(L.zone);
+  let near = nearMiss(L.zone);
+  /** " (zone 2 of 3)" when it has several zones to pick from. */
+  const zoneOf = () => (L.zones && L.zones.length > 1 ? ` (zone ${L.zones.findIndex((z) => JSON.stringify(z) === JSON.stringify(L.zone)) + 1} of ${L.zones.length})` : "");
   const lands = (miss: number) => (miss <= 0 ? "lands inside the zone" : `lands ${km(miss)} km outside the zone (close enough: steering in on the way down)`);
 
   if (L.phase === "following") {
@@ -670,14 +676,25 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
     if (((replan || L.plannedAt === 0) && s.t - L.plannedAt >= REPLAN_MS) || refine) {
       L.plannedAt = s.t;
       const what = s.plan && s.plan.source !== "auto" ? "the plan" : "autonomous flight";
-      const best = await searchFollow(s, w, L.zone, ground);
+      let best: FollowOption | null;
+      if (L.zones && L.zones.length > 1) {
+        // Several zones: the one it gets into best (switching only for a clearly better one).
+        const pick = await bestZone(s, w, L, replan ? ZONES_LIVE_MS : ZONES_PREDICT_MS);
+        best = pick?.best ?? null;
+        if (pick) {
+          L.zone = L.zones[pick.i];
+          L.zoneGround = ground = pick.ground;
+          near = nearMiss(L.zone);
+        }
+      } else best = await searchFollow(s, w, L.zone, ground);
+      const which = zoneOf();
       const ownPlan = !!s.plan && s.plan.source !== "auto";
       if (best && best.miss > near && ownPlan) {
         // No way in from the operator's plan: keep flying it, and keep looking.
         L.branchAt = null;
         L.descentAt = null;
         L.predicted = { ...best.touch, miss: best.miss };
-        L.note = `following ${what}: no way into the zone from it in the next ${FOLLOW_H} h (closest ${km(best.miss)} km outside); still looking`;
+        L.note = `following ${what}: no way into ${which ? "any of the zones" : "the zone"} from it in the next ${FOLLOW_H} h (closest ${km(best.miss)} km outside${which}); still looking`;
       } else if (best) {
         L.branchAt = best.branch;
         L.cruise = best.cruise;
@@ -688,7 +705,7 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
         const how = Math.abs(best.cruise - best.alt) < 200 && best.t - best.branch < 15 * MIN ? "descending from there" : `for ${Math.round(best.cruise)} m, descent at ${fmtZ(best.t)}`;
         L.note =
           best.miss <= near
-            ? `following ${what}; ${leave} ${how}: ${lands(best.miss)}`
+            ? `following ${what}; ${leave} ${how}: ${lands(best.miss)}${which}`
             : `no way into the zone from ${what} in the next ${FOLLOW_H} h; ${leave} to steer as close as possible (${km(best.miss)} km at best)`;
       } else {
         L.branchAt = null;
@@ -699,7 +716,7 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
       L.phase = "approach";
       L.since = s.t;
       L.plannedAt = s.t;
-      L.note = L.descentAt != null ? `left the plan: approach at ${Math.round(L.cruise ?? s.alt)} m, descent at ${fmtZ(L.descentAt)}` : "left the plan: steering as close to the zone as possible";
+      L.note = (L.descentAt != null ? `left the plan: approach at ${Math.round(L.cruise ?? s.alt)} m, descent at ${fmtZ(L.descentAt)}` : "left the plan: steering as close to the zone as possible") + zoneOf();
       approachPlan(s, L.cruise ?? s.alt);
     }
   }
@@ -717,6 +734,7 @@ export async function landingGuidance(s: BalloonState, w: WindSource, replan: bo
           best.miss <= near
             ? `approach at ${Math.round(best.cruise)} m, descent at ${fmtZ(best.t)}: ${best.miss <= 0 ? "touchdown inside the zone" : `touchdown ${km(best.miss)} km outside the zone (close enough: steering in on the way down)`}`
             : `no touchdown inside the zone in the next ${BRANCH_H} h; steering as close as possible (${km(best.miss)} km at best)`;
+        L.note += zoneOf();
         const target = s.plan && !s.plan.terrainRisk ? (s.plan.points.at(-1)?.[1] ?? NaN) : NaN;
         if (!(Math.abs(target - best.cruise) <= 50)) approachPlan(s, best.cruise);
       } else if (!L.predicted) {
@@ -823,6 +841,54 @@ export function baseAltitude(s: BalloonState): (t: number) => number {
  * every hour from the far end back, then refined after the latest that works). Returns the latest way in
  * well inside the zone; else the latest inside; else the closest miss.
  */
+/** m, highest ground at the zone's centre and corners. */
+async function zoneGroundOf(w: WindSource, zone: Zone) {
+  const [clat, clon] = zoneCenter(zone);
+  const g = await w.ground([{ lat: clat, lon: clon }, ...zone.map(([lat, lon]) => ({ lat, lon }))]);
+  return Math.max(0, ...g.filter((z) => Number.isFinite(z)));
+}
+
+/** Time for comparing several zones in one look (live, and in the forecast). */
+export const ZONES_LIVE_MS = 10_000;
+export const ZONES_PREDICT_MS = 5_000;
+
+/** How well a way in works: well inside, inside, close enough to go for, or a miss. */
+function zoneTier(o: FollowOption, zone: Zone) {
+  return o.miss <= -insideMargin(zone) ? 1 : o.miss <= 0 ? 2 : o.miss <= nearMiss(zone) ? 3 : 4;
+}
+
+/**
+ * Several landing zones: the follow search for each (the present one first, then the nearest), best first by
+ * how well it gets in; on a tie the present one stays, else the one that lets it fly the plan longest (or,
+ * missing them all, the closest miss). Stops comparing when its time is up.
+ */
+async function bestZone(s: BalloonState, w: WindSource, L: LandingState, budgetMs: number) {
+  const zones = L.zones!;
+  L.zoneGrounds ??= zones.map(() => null);
+  const cur = Math.max(0, zones.indexOf(L.zone));
+  const d = (z: Zone) => {
+    const [la, lo] = zoneCenter(z);
+    return Math.hypot(la - s.lat, (lo - s.lon) * Math.cos((s.lat * Math.PI) / 180));
+  };
+  const order = [cur, ...zones.map((_, i) => i).filter((i) => i !== cur).sort((a, b) => d(zones[a]) - d(zones[b]))];
+  const deadline = Date.now() + budgetMs;
+  let pick: { i: number; best: FollowOption; ground: number } | null = null;
+  for (const i of order) {
+    if (pick && Date.now() > deadline) break;
+    const ground = (L.zoneGrounds[i] ??= await zoneGroundOf(w, zones[i]));
+    const best = await searchFollow(s, w, zones[i], ground);
+    if (!best) continue;
+    if (!pick) {
+      pick = { i, best, ground };
+      continue;
+    }
+    const [a, b] = [zoneTier(pick.best, zones[pick.i]), zoneTier(best, zones[i])];
+    const better = b < a || (b === a && pick.i !== cur && (b < 4 ? best.branch > pick.best.branch : best.miss < pick.best.miss));
+    if (better) pick = { i, best, ground };
+  }
+  return pick;
+}
+
 export async function searchFollow(s: BalloonState, w: WindSource, zone: Zone, ground: number): Promise<FollowOption | null> {
   const zr = zonerFor(zone);
   const lowest = lowestLevel(s, ground);
