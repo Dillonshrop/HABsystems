@@ -43,6 +43,9 @@ export default function Ops() {
   // The planner draft's landing zone, and whether map clicks are adding its corners.
   const [zoneDraft, setZoneDraft] = useState<[number, number][] | null>(null);
   const [zoneDrawing, setZoneDrawing] = useState(false);
+  // The planner draft's overfly points (null: not editing), and whether map clicks are adding them.
+  const [poiDraft, setPoiDraft] = useState<[number, number][] | null>(null);
+  const [poiPlacing, setPoiPlacing] = useState(false);
   const [launchPoint, setLaunchPoint] = useState<[number, number] | null>(null);
   const [units, setUnits] = useState<Units>("imperial");
   const [token, setToken] = useState("");
@@ -64,6 +67,8 @@ export default function Ops() {
   const [windAltFt, setWindAltFt] = useState(40_000);
   const [windInfo, setWindInfo] = useState<{ model: string; t: number; missing: number; nodes: number } | null>(null);
   const [tokenStatus, setTokenStatus] = useState<"none" | "checking" | "ok" | "bad">("none");
+  const opsHeaders = useRef<Record<string, string>>({});
+  opsHeaders.current = tokenStatus === "ok" && token ? { "x-ops-token": token } : {};
   const [launchSoundings, setLaunchSoundings] = useState<"auto" | "0" | "1" | "2">("auto");
   const [precipInfo, setPrecipInfo] = useState<string | null>(null);
   const [preview, setPreview] = useState<BalloonRecord | null>(null);
@@ -204,7 +209,8 @@ export default function Ops() {
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
-    const r = await fetch(`/api/balloon/${id}`, { cache: "no-store" });
+    // With the ops token the detail also carries the overfly points (shown only in the planner).
+    const r = await fetch(`/api/balloon/${id}`, { cache: "no-store", headers: opsHeaders.current });
     if (r.ok) setDetail(await r.json());
   }, []);
 
@@ -281,6 +287,8 @@ export default function Ops() {
     setDetail(null);
     setZoneDraft(null);
     setZoneDrawing(false);
+    setPoiDraft(null);
+    setPoiPlacing(false);
     setSelectedSuggestion(null);
     setScrubT(null);
     setReplayT(null);
@@ -309,6 +317,7 @@ export default function Ops() {
       ? { ...preview, track: [[preview.state.t, preview.state.lat, preview.state.lon, preview.state.alt, 0]], commands: [], windColumn: [] }
       : null;
   const mapDetail = previewDetail ?? detail;
+  const activeOverfly = detail?.state.overfly && detail.state.overfly.phase !== "done" ? detail.state.overfly : null;
   const windShown = plannerOpen && windOn && !globe && !!mapDetail;
   // The balloon's altitude at the planner's time (its forecast), for the wind map's BALLOON ALT button.
   const balloonAltFt = (() => {
@@ -377,6 +386,9 @@ export default function Ops() {
         zoneDraft={plannerOpen ? zoneDraft : null}
         zoneDrawing={plannerOpen && zoneDrawing}
         onZonePoint={(p) => setZoneDraft((z) => (z && z.length < 40 ? [...z, p] : z))}
+        pois={plannerOpen ? (poiDraft ? { points: poiDraft } : activeOverfly ? { points: activeOverfly.points, passed: activeOverfly.next } : null) : null}
+        poiPlacing={plannerOpen && poiPlacing}
+        onPoiPoint={(p) => setPoiDraft((z) => (z && z.length < 20 ? [...z, p] : z))}
         landing={mapDetail?.state.landing ?? null}
         showSpaghetti={showSpaghetti}
         selectedSuggestion={selectedSuggestion}
@@ -534,6 +546,10 @@ export default function Ops() {
           setZone={setZoneDraft}
           zoneDrawing={zoneDrawing}
           setZoneDrawing={setZoneDrawing}
+          pois={poiDraft}
+          setPois={setPoiDraft}
+          poiPlacing={poiPlacing}
+          setPoiPlacing={setPoiPlacing}
           windOn={windOn && !globe}
           setWindOn={globe ? undefined : toggleWind}
         />

@@ -21,6 +21,7 @@ import { GAS, R_EARTH } from "./constants";
 import { solarElevation } from "./solar";
 import { FRESH_PACKET_MS, landingOf, presumedLanding } from "./landing";
 import { landingGuidance, zoneRadius, type WindSource } from "./guidance";
+import { overflyGuidance, parsePois } from "./overfly";
 import {
   getStore,
   FRAME_STATUS,
@@ -172,9 +173,12 @@ function modeOf(s: BalloonState): NonNullable<Packet["mode"]> {
   if (s.status === "landed") return "landed";
   if (s.status === "terminated") return "terminated";
   if (s.landing && (s.landing.phase === "approach" || s.landing.phase === "descent")) return "landing";
-  if (s.plan?.source === "auto") return "auto";
-  if (s.plan?.source === "suggested") return "suggested";
-  if (s.plan) return s.plan.aggressive ? "maneuver" : s.plan.points.length === 1 ? "hold" : "plan";
+  // Overfly steering is reported as whatever it is standing in for (the operator's plan or autonomy).
+  const plan = s.overfly && s.overfly.phase !== "done" ? s.overfly.plan0 : s.plan;
+  if (s.overfly && s.overfly.phase !== "done" && !plan) return "auto";
+  if (plan?.source === "auto") return "auto";
+  if (plan?.source === "suggested") return "suggested";
+  if (plan) return plan.aggressive ? "maneuver" : plan.points.length === 1 ? "hold" : "plan";
   return s.auto?.enabled ? "auto" : "free";
 }
 
@@ -438,6 +442,11 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
       : Math.max(floorFor(rec, s.t), bandFloor(safeFloor(col, s.ground, radar?.rate ?? 0), s.auto?.band), s.terrainFloor ?? 0);
     terminateIfDue(s); // a planned termination: vent all the gas
     resumeIfDue(s); // a manual / suggested plan that has reached its end hands back to autonomy
+    try {
+      if (s.overfly && !rec.params.latex) await overflyGuidance(s, landingWinds(field), true);
+    } catch (e) {
+      console.error(`overfly guidance for ${rec.id}:`, (e as Error).message);
+    }
     try {
       await landingGuidance(s, landingWinds(field), true, !!rec.params.latex);
     } catch (e) {
@@ -721,6 +730,12 @@ async function predict(
       resumeIfDue(s);
       colAt = -Infinity; // build the autonomous plan straight away
     }
+    // Overfly guidance: the forecast flies its choices too (searched less often than live).
+    if (s.overfly && s.overfly.phase !== "done" && !rec.params.latex) {
+      const plan = s.plan;
+      await overflyGuidance(s, landingWinds(field), false);
+      if (s.plan !== plan) colAt = -Infinity;
+    }
     // Landing-zone guidance: the forecast flies the latest approach choice, then the descent and its checks.
     if (s.landing && (s.landing.phase === "following" || s.landing.phase === "approach" || s.landing.phase === "descent")) {
       const before = s.landing.phase;
@@ -751,6 +766,7 @@ async function predict(
   // Touched down under landing guidance: its look after touchdown records where (inside the zone or not).
   if (s.landing && s.status === "landed") await landingGuidance(s, landingWinds(field), false);
   if (inc) inc.landing = s.landing ? structuredClone(s.landing) : null;
+  if (inc) inc.overfly = s.overfly ? structuredClone(s.overfly) : null;
   const { floor, winds, terrain } = pathOnly ? { floor: [], winds: [], terrain: rec.prediction?.terrain } : await floorAlong(path, field, model);
   const prev = rec.prediction;
   const stale = !prev?.suggestions || Date.now() - (prev.suggestionsAt ?? 0) > SUGGEST_EVERY_MS || prev.horizonH !== horizonH;
@@ -1020,6 +1036,7 @@ export function parseCommand(body: unknown): Command {
         source: b.source === "suggested" ? "suggested" : "manual",
         terrainRisk: b.terrainRisk === true,
         ...(b.zone != null ? { zone: parseZone(b.zone) } : {}),
+        ...(b.pois != null && (b.pois as unknown[]).length ? { pois: parsePois(b.pois) } : {}),
       };
     }
     case "auto":
@@ -1142,6 +1159,7 @@ export async function previewPlan(id: string, command: Command, signal?: AbortSi
     computedAt: p.computedAt,
     resumedAt: fromSnap?.snap.t ?? null,
     landing: inc.landing ?? null,
+    overfly: inc.overfly ?? null,
     winds: () => windsAlong(p.path, sharedField(), PREDICTION_MODEL.id),
     terrain: () => terrainCheck(p.path, command),
   };
@@ -1185,6 +1203,8 @@ interface Incremental {
   signal?: AbortSignal;
   /** Out: the landing-zone guidance at the end of the flight (where it left the plan, the touchdown). */
   landing?: BalloonState["landing"];
+  /** Out: overfly guidance at the end of the flight (each point's closest approach). */
+  overfly?: BalloonState["overfly"];
 }
 const SNAP_EVERY = 30 * MIN;
 /** The autopilot looks up to ~2 h ahead along the schedule (and smooths ±10 min): resume this far before. */
@@ -1200,7 +1220,8 @@ const previewSims = new Map<string, { key: string; command: Command; snaps: Snap
 function divergence(a: Command, b: Command, state: BalloonState, deliverAt: number): number {
   if (a.type !== "plan" || b.type !== "plan") return deliverAt;
   // A landing zone: where it branches off depends on the whole plan ahead, so the whole flight is redone.
-  if (a.zone || b.zone || state.landing) return deliverAt;
+  // So do overfly points.
+  if (a.zone || b.zone || state.landing || a.pois || b.pois || state.overfly) return deliverAt;
   if (!!a.aggressive !== !!b.aggressive || !!a.terrainRisk !== !!b.terrainRisk || (a.source ?? "manual") !== (b.source ?? "manual") || (a.band ?? 800) !== (b.band ?? 800)) return deliverAt;
   const norm = (c: typeof a) => {
     const x = structuredClone(state);
@@ -1378,7 +1399,19 @@ export async function fleetView() {
   };
 }
 
-export async function balloonDetail(id: string) {
+/** The detail as the public sees it: no overfly points (operator-only), in the state or in the commands. */
+export function publicDetail<T extends { state: BalloonState; commands: CommandRecord[] }>(d: T): T {
+  const { overfly: _o, ...state } = d.state;
+  const commands = d.commands.map((c) => {
+    if (c.command.type !== "plan" || !c.command.pois) return c;
+    const { pois: _p, ...command } = c.command;
+    return { ...c, command };
+  });
+  return { ...d, state, commands };
+}
+
+/** ops: the operator (ops token) also gets the overfly points. */
+export async function balloonDetail(id: string, ops = false) {
   const store = getStore();
   const rec = await store.getBalloon(id);
   if (!rec) return null;
@@ -1417,10 +1450,11 @@ export async function balloonDetail(id: string) {
     console.error("wind column failed:", (e as Error).message);
   }
 
-  return {
+  const d = {
     ...rec,
     track: track.map((p) => [p.t, +p.lat.toFixed(4), +p.lon.toFixed(4), Math.round(p.alt), +p.vz.toFixed(2)]),
     commands,
     windColumn,
   };
+  return ops ? d : publicDetail(d);
 }

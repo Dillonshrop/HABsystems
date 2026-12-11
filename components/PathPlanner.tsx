@@ -76,6 +76,11 @@ interface Props {
   setZone: (z: [number, number][] | null) => void;
   zoneDrawing: boolean;
   setZoneDrawing: (v: boolean) => void;
+  /** The draft's overfly points ([lat, lon], in order; null = not editing), added on the map while poiPlacing. */
+  pois: [number, number][] | null;
+  setPois: (z: [number, number][] | null) => void;
+  poiPlacing: boolean;
+  setPoiPlacing: (v: boolean) => void;
 }
 
 type SoundingsOpt = "auto" | "0" | "1" | "2";
@@ -99,6 +104,19 @@ function landingSummary(L: NonNullable<BalloonDetail["state"]["landing"]>, now: 
   return `${left}${L.note}${L.phase === "landed" && L.predicted ? ` ${z(L.predicted.t)}` : ""}`;
 }
 
+/** How close it gets to each overfly point (passed: as flown; the rest: the best it found). */
+function overflySummary(O: NonNullable<BalloonDetail["state"]["overfly"]>) {
+  const z = (t: number) => new Date(t).toISOString().slice(11, 16) + "Z";
+  const km = (m: number) => (m < 10_000 ? (m / 1000).toFixed(1) : Math.round(m / 1000).toString());
+  const parts = O.points.map((_, i) => {
+    const pass = O.passes.find((x) => x.i === i);
+    if (pass) return `${i + 1}: ${km(pass.dist)} km at ${z(pass.t)}`;
+    if (i === O.next && O.predicted) return `${i + 1}: ~${km(O.predicted.dist)} km at ${z(O.predicted.t)}`;
+    return `${i + 1}: —`;
+  });
+  return parts.join(" · ");
+}
+
 export default function PathPlanner(p: Props) {
   const { d, units, now, token } = p;
   const pred = d.prediction;
@@ -120,6 +138,7 @@ export default function PathPlanner(p: Props) {
   const [origin, setOrigin] = useState<"manual" | "suggested">("manual");
   const [livePath, setLivePath] = useState<PathPoint[] | null>(null);
   const [liveLanding, setLiveLanding] = useState<BalloonDetail["state"]["landing"]>(null);
+  const [liveOverfly, setLiveOverfly] = useState<BalloonDetail["state"]["overfly"]>(null);
   const [liveWinds, setLiveWinds] = useState<WindProfile[] | null>(null);
   const [liveBusy, setLiveBusy] = useState(false);
   // Terrain along the previewed draft: the terrain floor, and where the line runs under it.
@@ -229,6 +248,10 @@ export default function PathPlanner(p: Props) {
     const Lz = d.state.landing;
     p.setZone(Lz && (Lz.phase === "following" || Lz.phase === "approach" || Lz.phase === "descent") ? Lz.zone : null);
     p.setZoneDrawing(false);
+    // So do overfly points not yet passed (remove them with ✕ OVERFLY).
+    const O = d.state.overfly;
+    p.setPois(O && O.phase !== "done" ? O.points.slice(O.next) : []);
+    p.setPoiPlacing(false);
     setMode("plan");
     setMsg(null);
   }
@@ -328,9 +351,11 @@ export default function PathPlanner(p: Props) {
   const terrainConflicts = origin === "manual" ? (liveTerrain?.conflicts ?? []) : [];
   const { zone, setZone, zoneDrawing, setZoneDrawing } = p;
   const zoneReady = !!zone && zone.length >= 3 && !zoneDrawing;
+  const { pois, setPois, poiPlacing, setPoiPlacing } = p;
+  const poiReady = !!pois && pois.length >= 1 && !poiPlacing;
   const uplinkPlan = async (terrainRisk: boolean) => {
-    const what = (origin === "suggested" ? "Autonomous (suggested) plan" : terrainRisk ? "Manual plan (terrain avoidance OFF)" : "Manual plan") + (zoneReady ? " with landing zone" : "");
-    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zone: zoneReady ? zone : undefined }, `${what} queued for the next pass`)) setMode("view");
+    const what = (origin === "suggested" ? "Autonomous (suggested) plan" : terrainRisk ? "Manual plan (terrain avoidance OFF)" : "Manual plan") + (zoneReady ? " with landing zone" : "") + (poiReady ? ` with ${pois!.length} overfly point${pois!.length > 1 ? "s" : ""}` : "");
+    if (await post(`/api/balloon/${d.id}/command`, { type: "plan", points: draft, aggressive, source: origin, terrainRisk, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zone: zoneReady ? zone : undefined, pois: poiReady ? pois : undefined }, `${what} queued for the next pass`)) setMode("view");
   };
   // A manual line through mountainous terrain keeps terrain avoidance on unless the operator accepted the
   // crash risk on the terrain banner.
@@ -343,8 +368,10 @@ export default function PathPlanner(p: Props) {
       setTerrainAccepted(false);
       setZone(null);
       setZoneDrawing(false);
+      setPois(null);
+      setPoiPlacing(false);
     }
-  }, [mode, setZone, setZoneDrawing]);
+  }, [mode, setZone, setZoneDrawing, setPois, setPoiPlacing]);
 
   const landedNow = d.state.status === "landed";
   // Warm the server when the planner opens (balloon, forecast winds and terrain along its path), so the
@@ -387,6 +414,7 @@ export default function PathPlanner(p: Props) {
             if (line.path) {
               setLivePath(line.path);
               setLiveLanding(line.landing ?? null);
+              setLiveOverfly(line.overfly ?? null);
               if (current) setLiveBusy(false);
             }
             if ("terrain" in line || "terrainError" in line) {
@@ -414,15 +442,16 @@ export default function PathPlanner(p: Props) {
       live.current.want = live.current.sent = null;
       setLivePath(null);
       setLiveLanding(null);
+      setLiveOverfly(null);
       setLiveWinds(null);
       setLiveTerrain(null);
       return;
     }
     // Crash risk accepted: the preview flies the line as drawn (into the ground, if that is where it goes).
-    live.current.want = JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, terrainRisk: origin === "manual" && terrainAccepted, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zone: zoneReady ? zone : undefined });
+    live.current.want = JSON.stringify({ type: "plan", points: draft, aggressive, source: origin, terrainRisk: origin === "manual" && terrainAccepted, resumeAt: resumeAt || undefined, terminateAt: terminateAt || undefined, zone: zoneReady ? zone : undefined, pois: poiReady ? pois : undefined });
     const id = setTimeout(sendLive, 40);
     return () => clearTimeout(id);
-  }, [mode, draft, aggressive, origin, terrainAccepted, resumeAt, terminateAt, zoneReady, zone, p.canCommand, p.preview, sendLive]);
+  }, [mode, draft, aggressive, origin, terrainAccepted, resumeAt, terminateAt, zoneReady, zone, poiReady, pois, p.canCommand, p.preview, sendLive]);
   useEffect(() => () => live.current.ctl?.abort(), []);
   const { onPreviewPath } = p;
   useEffect(() => onPreviewPath?.(mode === "plan" ? livePath : null), [livePath, mode, onPreviewPath]);
@@ -622,12 +651,46 @@ export default function PathPlanner(p: Props) {
                 onClick={() => {
                   setZone([]);
                   setZoneDrawing(true);
+                  setPoiPlacing(false);
                   setPlacingResume(false);
                   setPlacingTerm(false);
                 }}
                 title="Draw a landing zone on the map. The balloon flies this plan for as long as it can, then leaves it at the last moment that still lets it steer with the winds into the zone (or as close as it can), and waves off if the final descent is obviously going to miss."
               >
                 + LANDING ZONE
+              </button>
+            )}
+            {poiPlacing ? (
+              <>
+                <span className="k" style={{ textTransform: "none", color: "#39d0ff" }}>
+                  click the map to add overfly points, in order: {pois?.length ?? 0}
+                </span>
+                <button className="btn primary" disabled={!pois?.length} onClick={() => setPoiPlacing(false)}>DONE</button>
+                <button className="btn" disabled={!pois?.length} onClick={() => setPois(pois!.slice(0, -1))}>UNDO</button>
+                <button className="btn ghost" onClick={() => { setPois([]); setPoiPlacing(false); }} title="Discard the overfly points">✕</button>
+              </>
+            ) : poiReady ? (
+              <>
+                <span className="k" style={{ textTransform: "none", color: "#39d0ff" }} title="The balloon steers by altitude to pass as close as it can over each point in turn, then returns to this plan">
+                  overfly · {pois!.length} pt{pois!.length > 1 ? "s" : ""}
+                </span>
+                <button className="btn ghost" onClick={() => { setPoiPlacing(true); setZoneDrawing(false); }} title="Add more points (after the last)">+ ADD</button>
+                <button className="btn ghost" onClick={() => setPois([])} title="Remove the overfly points from this plan">✕ OVERFLY</button>
+              </>
+            ) : (
+              <button
+                className="btn"
+                style={{ borderColor: "#39d0ff", color: "#39d0ff" }}
+                onClick={() => {
+                  setPois([]);
+                  setPoiPlacing(true);
+                  setZoneDrawing(false);
+                  setPlacingResume(false);
+                  setPlacingTerm(false);
+                }}
+                title="Click points on the map for the balloon to fly over, in order. It steers by altitude to pass as close as it can to each, then returns to this plan. Only shown here in the planner."
+              >
+                + OVERFLY
               </button>
             )}
             <span className="k" style={{ textTransform: "none", color: "#ff7ad9", minWidth: 92 }}>{liveBusy ? "previewing…" : terrainBusy ? "checking terrain…" : livePath ? "preview ready" : ""}</span>
@@ -650,6 +713,16 @@ export default function PathPlanner(p: Props) {
       {mode === "plan" && zoneReady && liveLanding && (
         <div className="k" style={{ textTransform: "none", color: liveLanding.phase === "landed" && liveLanding.predicted && liveLanding.predicted.miss <= 0 ? "#ff9f43" : "#f2d43a", margin: "0 0 6px" }}>
           LANDING ZONE (preview) · {landingSummary(liveLanding, now)}
+        </div>
+      )}
+      {mode === "plan" && poiReady && liveOverfly && (
+        <div className="k" style={{ textTransform: "none", color: "#39d0ff", margin: "0 0 6px" }}>
+          OVERFLY (preview) · closest approach {overflySummary(liveOverfly)}
+        </div>
+      )}
+      {mode === "view" && d.state.overfly && (
+        <div className="k" style={{ textTransform: "none", color: d.state.overfly.phase === "done" ? "#8a96a3" : "#39d0ff", margin: "0 0 6px" }}>
+          OVERFLY · {d.state.overfly.note} · {overflySummary(d.state.overfly)}
         </div>
       )}
       {mode === "view" && d.state.landing && d.state.landing.phase !== "landed" && (

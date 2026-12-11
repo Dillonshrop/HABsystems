@@ -216,7 +216,7 @@ const MIN = 60_000;
 const H = 60 * MIN;
 const fmtZ = (t: number) => new Date(t).toISOString().slice(11, 16) + "Z";
 
-interface Pt {
+export interface Pt {
   t: number;
   lat: number;
   lon: number;
@@ -319,7 +319,7 @@ export function zoneAim(zone: Zone): [number, number] {
 }
 
 /** Flies a point through the forecast winds: vertical moves at a set rate, and level stretches. */
-class Flyer {
+export class Flyer {
   p: Pt;
   private col: EnvColumn | null;
   private colAt = -Infinity;
@@ -797,7 +797,7 @@ export interface FollowOption extends Option {
  * cruise after its resume point), autonomy's own plan, or the hold / present altitude; kept above the safe
  * floor unless the operator accepted the terrain risk.
  */
-function baseAltitude(s: BalloonState): (t: number) => number {
+export function baseAltitude(s: BalloonState): (t: number) => number {
   const pl = s.plan;
   const resume = pl && pl.source !== "auto" ? (pl.resumeAt ?? Infinity) : Infinity;
   const floor = pl?.terrainRisk ? -Infinity : (s.floor ?? 0);

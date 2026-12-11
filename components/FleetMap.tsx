@@ -39,6 +39,11 @@ interface Props {
   /** Drawing the draft's zone: map clicks add corners. */
   zoneDrawing?: boolean;
   onZonePoint?: (p: [number, number]) => void;
+  /** Overfly points (planner only: the draft's, or the active ones with how many are passed). */
+  pois?: { points: [number, number][]; passed?: number } | null;
+  /** Placing the draft's overfly points: map clicks add them. */
+  poiPlacing?: boolean;
+  onPoiPoint?: (p: [number, number]) => void;
   /** The selected balloon's landing-zone guidance: zone, predicted touchdown, phase. */
   landing?: import("@/lib/sim/guidance").LandingState | null;
   showSpaghetti: boolean;
@@ -144,8 +149,8 @@ export default function FleetMap(props: Props) {
   const cloudModel = useRef<MercImageLayer | null>(null);
   const [frames, setFrames] = useState<ModelFrames | null>(null);
   const [frameInfo, setFrameInfo] = useState<{ precip?: string; cloud?: string }>({});
-  const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion, zoneDrawing: false, onZonePoint: props.onZonePoint });
-  cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion, zoneDrawing: !!props.zoneDrawing, onZonePoint: props.onZonePoint };
+  const cb = useRef({ onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion, zoneDrawing: false, onZonePoint: props.onZonePoint, poiPlacing: false, onPoiPoint: props.onPoiPoint });
+  cb.current = { onSelect, onDeselect, onPickLaunch, launchMode, onPickSuggestion: props.onPickSuggestion, zoneDrawing: !!props.zoneDrawing, onZonePoint: props.onZonePoint, poiPlacing: !!props.poiPlacing, onPoiPoint: props.onPoiPoint };
   const centered = useRef<string | null>(null);
   // Wind map: the grid for the view (whole columns, so the altitude slider needs no new request), drawn
   // as one altitude slice on a canvas in the weather pane.
@@ -281,6 +286,7 @@ export default function FleetMap(props: Props) {
     m.on("dragstart", () => setFollow(null)); // panning by hand ends follow mode
     m.on("click", (e) => {
       if (cb.current.zoneDrawing) cb.current.onZonePoint?.([+e.latlng.lat.toFixed(5), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(5)]);
+      else if (cb.current.poiPlacing) cb.current.onPoiPoint?.([+e.latlng.lat.toFixed(5), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(5)]);
       else if (cb.current.launchMode) cb.current.onPickLaunch([+e.latlng.lat.toFixed(4), +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(4)]);
       else cb.current.onDeselect();
     });
@@ -292,8 +298,37 @@ export default function FleetMap(props: Props) {
   }, []);
 
   useEffect(() => {
-    if (el.current) el.current.style.cursor = launchMode || props.zoneDrawing ? "crosshair" : "";
-  }, [launchMode, props.zoneDrawing]);
+    if (el.current) el.current.style.cursor = launchMode || props.zoneDrawing || props.poiPlacing ? "crosshair" : "";
+  }, [launchMode, props.zoneDrawing, props.poiPlacing]);
+
+  // Overfly points (only while the planner is open): numbered diamonds in order, passed ones dimmed.
+  const poiLayer = useRef<L.LayerGroup | null>(null);
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    if (!poiLayer.current || !m.hasLayer(poiLayer.current)) poiLayer.current = L.layerGroup().addTo(m);
+    const g = poiLayer.current;
+    g.clearLayers();
+    const P = props.pois;
+    if (!P?.points.length) return;
+    const CYAN = "#39d0ff";
+    const passed = P.passed ?? 0;
+    if (P.points.length >= 2) L.polyline(P.points, { color: CYAN, weight: 1, dashArray: "2 6", opacity: 0.6, interactive: false }).addTo(g);
+    P.points.forEach((p, i) => {
+      const col = i < passed ? "#8a96a3" : CYAN;
+      L.marker(p, {
+        icon: L.divIcon({
+          className: "",
+          html: `<svg width="16" height="16" viewBox="0 0 16 16" style="display:block"><path d="M8 1L15 8L8 15L1 8Z" fill="#0c1622" stroke="${col}" stroke-width="2"/></svg><span class="lbl" style="position:absolute;left:18px;top:0;color:${col}">${i + 1}</span>`,
+          iconSize: [16, 16],
+          iconAnchor: [8, 8],
+        }),
+        keyboard: false,
+      })
+        .bindTooltip(`overfly point ${i + 1}${i < passed ? " (passed)" : ""}`, { className: "fc-tip" })
+        .addTo(g);
+    });
+  }, [props.pois]);
 
   // The zone's aim point (farthest from every edge): a small crosshair.
   const aimMarker = (g: L.LayerGroup, zone: [number, number][], col: string) => {

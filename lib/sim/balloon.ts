@@ -14,6 +14,7 @@
  * Horizontal motion: the balloon drifts with the wind (perfect advection).
  */
 import { envAt, type Env, type EnvColumn } from "./atmosphere";
+import { newOverfly } from "./overfly";
 import { G0, GAS, R_AIR, R_EARTH, type LiftGas } from "./constants";
 import { solarElevation } from "./solar";
 
@@ -132,9 +133,12 @@ export function resumeIfDue(s: BalloonState) {
   const at = planResumeAt(s);
   if (at != null && s.t >= at && s.status !== "terminated" && s.status !== "landed") {
     // Landing-zone guidance carries on through the hand-back (it follows autonomy from there).
+    // So does overfly guidance (from then on it returns to autonomy, not the plan).
     const landing = s.landing;
+    const overfly = s.overfly;
     applyCommand(s, { type: "auto" });
     s.landing = landing;
+    if (overfly) s.overfly = { ...overfly, plan0: null };
   }
 }
 
@@ -173,6 +177,8 @@ export interface BalloonState {
   predLanding?: { t: number; lat: number; lon: number } | null;
   /** Landing-zone guidance (a "land" command): steering to the zone, the final descent, or a wave-off. */
   landing?: import("./guidance").LandingState | null;
+  /** Overfly points (operator-only; never in the public views): passing as close as it can to each in turn. */
+  overfly?: import("./overfly").OverflyState | null;
   auto?: AutoConfig;
   floor?: number; // m, current safe altitude floor
   terrainFloor?: number; // m, highest terrain under the next ~90 min of track + clearance
@@ -755,7 +761,7 @@ export type Command =
   | { type: "ballast"; grams: number }
   | { type: "hold"; altitude: number; band?: number; aggressive?: boolean }
   | { type: "release_hold" }
-  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean; resumeAt?: number; terminateAt?: number; zone?: [number, number][] }
+  | { type: "plan"; points: [number, number][]; band?: number; aggressive?: boolean; source?: "manual" | "suggested"; terrainRisk?: boolean; resumeAt?: number; terminateAt?: number; zone?: [number, number][]; pois?: [number, number][] }
   | { type: "auto"; soundings?: 0 | 1 | 2 | null; cruise?: number | null }
   | { type: "soundings"; perDay: 0 | 1 | 2 | null } // autonomous soundings per day; doesn't change the mode
   | { type: "terminate" }
@@ -763,7 +769,10 @@ export type Command =
 
 export function applyCommand(s: BalloonState, c: Command) {
   // A new flight mode ends landing-zone guidance (vent / ballast / soundings don't).
-  if (c.type === "hold" || c.type === "release_hold" || c.type === "plan" || c.type === "auto" || c.type === "terminate") s.landing = null;
+  if (c.type === "hold" || c.type === "release_hold" || c.type === "plan" || c.type === "auto" || c.type === "terminate") {
+    s.landing = null;
+    s.overfly = null;
+  }
   switch (c.type) {
     case "vent":
       s.ventRemaining += Math.max(0, Math.min(600, c.seconds));
@@ -799,6 +808,8 @@ export function applyCommand(s: BalloonState, c: Command) {
       s.holdClock = 30;
       // A plan with a landing zone: fly the plan, and leave it only when it must, to land in the zone.
       if (c.zone && c.zone.length >= 3) s.landing = newLanding(s, c.zone);
+      // Overfly points: pass as close as it can to each, in order, then back on this plan.
+      if (c.pois && c.pois.length) s.overfly = newOverfly(s, c.pois);
       break;
     case "auto":
       s.hold = null;
