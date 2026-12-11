@@ -801,12 +801,17 @@ async function repredict(
   // slow balloon then holds up only its own lane instead of every balloon queued behind it.
   const todo = recs.filter((r) => r.state.status !== "landed");
   let n = 0;
+  // The parts after the flight (suggested flights, the terrain profile) don't watch the deadline: a forecast
+  // still busy with them shortly after it is dropped, so the tick can save and answer inside the 60 s limit.
+  const hardStop = deadline + PREDICT_GRACE_MS;
   const lane = async () => {
     for (let r = todo.shift(); r; r = todo.shift()) {
       if (Date.now() > deadline) return;
       const t0 = Date.now();
       try {
-        r.prediction = await predict(r, field, queued, runs[PRED_RUN_MODEL] ?? null, withSuggestions, false, deadline);
+        const p = await predict(r, field, queued, runs[PRED_RUN_MODEL] ?? null, withSuggestions, false, deadline);
+        if (Date.now() > hardStop) throw new Error("finished after the tick moved on (keeping the previous prediction)");
+        r.prediction = p;
         // What the ground expects from here: kept only from forecasts made while it was hearing the balloon.
         if (r.lastPacket && Date.now() - r.lastPacket.t < FRESH_PACKET_MS) r.state.predLanding = landingOf(r.prediction.path, r.prediction.horizonH);
         n++;
@@ -815,12 +820,20 @@ async function repredict(
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(PREDICT_LANES, todo.length) }, lane));
+  const lanes = Promise.all(Array.from({ length: Math.min(PREDICT_LANES, todo.length) }, lane));
+  if (!Number.isFinite(deadline)) await lanes;
+  else {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([lanes, new Promise<void>((ok) => (timer = setTimeout(ok, Math.max(0, hardStop - Date.now()))))]);
+    clearTimeout(timer);
+  }
   return n;
 }
 
 /** Forecasts computed side by side in one tick. */
 const PREDICT_LANES = 4;
+/** How long past the deadline the tick waits for forecasts finishing their last parts. */
+const PREDICT_GRACE_MS = 2_000;
 
 // ---------------------------------------------------------------- 15-minute weather poll
 
