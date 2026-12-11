@@ -1421,15 +1421,37 @@ export async function fleetView() {
   };
 }
 
-/** The detail as the public sees it: no overfly points (operator-only), in the state or in the commands. */
+/**
+ * The detail as the public sees it: no overfly points and no landing zone (operator-only), neither in the
+ * state (the zone, where it leaves the plan, the predicted touchdown) nor in the commands.
+ */
 export function publicDetail<T extends { state: BalloonState; commands: CommandRecord[] }>(d: T): T {
-  const { overfly: _o, ...state } = d.state;
+  const { overfly: _o, landing: _l, ...state } = d.state;
   const commands = d.commands.map((c) => {
-    if (c.command.type !== "plan" || !c.command.pois) return c;
-    const { pois: _p, ...command } = c.command;
-    return { ...c, command };
+    if ((c.command.type === "plan" && (c.command.pois || c.command.zone)) || c.command.type === "land") {
+      const { pois: _p, zone: _z, ...command } = c.command as Command & { pois?: unknown; zone?: unknown };
+      return { ...c, command: command as Command };
+    }
+    return c;
   });
   return { ...d, state, commands };
+}
+
+/** Remove a balloon for good (track and commands too). Waits out a running tick so it can't save it back. */
+export async function deleteBalloon(id: string) {
+  const store = getStore();
+  if (!(await store.getBalloon(id))) throw new Error(`no balloon ${id}`);
+  const until = Date.now() + 50_000;
+  while (!(await store.tryLock("tick", 55_000))) {
+    if (Date.now() > until) throw new Error("the fleet is busy; try again in a minute");
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+  try {
+    await store.deleteBalloon(id);
+  } finally {
+    await store.unlock("tick");
+  }
+  return { ok: true, id };
 }
 
 /** ops: the operator (ops token) also gets the overfly points. */

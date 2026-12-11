@@ -133,6 +133,10 @@ export const supabaseStore: Store = {
     const r = check(await sb().from("hab_balloons").select("*").eq("id", id).maybeSingle()) as BalloonRow | null;
     return r ? toRec(r) : null;
   },
+  async deleteBalloon(id) {
+    // Track points and commands go with it (on delete cascade).
+    check(await sb().from("hab_balloons").delete().eq("id", id));
+  },
   async saveBalloons(bs, parts) {
     if (!bs.length) return;
     // Rows in one upsert must share their columns (ON CONFLICT updates just those).

@@ -107,4 +107,20 @@ describe("overfly points stay operator-only", () => {
     expect(JSON.stringify(pub)).not.toContain("pois");
     expect(s.overfly).toBeTruthy(); // the original is untouched
   });
+
+  it("the public detail carries no landing zone or predicted touchdown", async () => {
+    const { publicDetail } = await import("../lib/sim/fleet");
+    const s = floating();
+    const zone: [number, number][] = [east(s, 90, -10), east(s, 110, -10), east(s, 110, 10), east(s, 90, 10)];
+    applyCommand(s, { type: "plan", points: [[s.t, 15000]], source: "manual", zone });
+    expect(s.landing).toBeTruthy();
+    const commands = [
+      { id: 1, balloonId: "X", command: { type: "plan" as const, points: [[s.t, 15000]] as [number, number][], zone }, status: "executed" as const, createdAt: 0, deliverAt: 0 },
+      { id: 2, balloonId: "X", command: { type: "land" as const, zone }, status: "queued" as const, createdAt: 0, deliverAt: 0 },
+    ];
+    const pub = JSON.stringify(publicDetail({ state: s, commands } as never));
+    expect(pub).not.toContain("landing");
+    expect(pub).not.toContain("zone");
+    expect(pub).toContain('"type":"land"'); // the command itself still shows
+  });
 });

@@ -169,6 +169,8 @@ export interface Store {
   /** lite: without the forecast (prediction) and soundings, the bulk of a record (for the fleet list). */
   getBalloons(opts?: { active?: boolean; lite?: boolean }): Promise<BalloonRecord[]>;
   getBalloon(id: string): Promise<BalloonRecord | null>;
+  /** Remove a balloon with its track and commands. */
+  deleteBalloon(id: string): Promise<void>;
   saveBalloons(bs: BalloonRecord[], parts?: SaveParts): Promise<void>;
   addTrack(points: TrackPoint[]): Promise<void>;
   getTrack(id: string, sinceMs: number, coarseOnly?: boolean): Promise<TrackPoint[]>;

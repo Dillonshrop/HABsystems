@@ -19,6 +19,8 @@ interface Props {
   onClose: () => void;
   fleet: FleetResponse | null;
   onSelect: (id: string) => void;
+  /** Operators: delete a balloon for good; resolves to an error message, or null when done. */
+  onDeleteBalloon: (id: string) => Promise<string | null>;
   onNewLaunch: () => void;
   units: Units;
   setUnits: (u: Units) => void;
@@ -84,8 +86,20 @@ export default function MenuDrawer(p: Props) {
   );
 }
 
-function Fleet({ fleet, onSelect, units }: Props) {
+function Fleet({ fleet, onSelect, units, tokenStatus, onDeleteBalloon }: Props) {
   const now = fleet?.now ?? Date.now();
+  const canDelete = tokenStatus === "ok";
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const del = async (id: string) => {
+    setBusy(true);
+    setMsg(null);
+    const e = await onDeleteBalloon(id);
+    setBusy(false);
+    setConfirm(null);
+    setMsg(e ? { ok: false, text: `${id}: ${e}` } : { ok: true, text: `Deleted ${id}` });
+  };
   const active = fleet?.balloons.filter((b) => b.status !== "landed" && !isSilent(b, now)) ?? [];
   const silent = fleet?.balloons.filter((b) => isSilent(b, now)) ?? [];
   const landed = fleet?.balloons.filter((b) => b.status === "landed") ?? [];
@@ -96,8 +110,11 @@ function Fleet({ fleet, onSelect, units }: Props) {
       </div>
       {!fleet && <div className="k">Loading…</div>}
       {fleet && fleet.balloons.length === 0 && <div style={{ color: "var(--dim)" }}>No balloons yet.</div>}
+      {msg && <div className={msg.ok ? "ok" : "err"} style={{ marginBottom: 6 }}>{msg.text}</div>}
       {[...active, ...silent, ...landed].map((b) => (
-        <button key={b.id} className="list-item" style={{ borderLeftColor: STATUS_COLOR[b.status] ?? "var(--line2)" }} onClick={() => onSelect(b.id)}>
+        <div key={b.id}>
+        <div style={{ display: "flex", alignItems: "stretch", gap: 4 }}>
+        <button className="list-item" style={{ flex: 1, borderLeftColor: STATUS_COLOR[b.status] ?? "var(--line2)" }} onClick={() => onSelect(b.id)}>
           <div style={{ display: "flex", justifyContent: "space-between" }}>
             <span style={{ color: "var(--hi)" }}>{b.id}</span>
             <span className="k">{isSilent(b, now) ? `silent ${Math.floor((now - b.packetAt!) / 3600_000)} h` : b.presumed ? "landed (presumed)" : b.status}</span>
@@ -106,6 +123,22 @@ function Fleet({ fleet, onSelect, units }: Props) {
             {fmtAlt(b.alt, units)} · {fmtRate(b.vz, units)} · ballast {(b.ballast * 1000).toFixed(0)} g
           </div>
         </button>
+        {canDelete && (
+          <button className="btn ghost" title={`Delete ${b.id}`} aria-label={`Delete ${b.id}`} style={{ alignSelf: "center" }} onClick={() => setConfirm(confirm === b.id ? null : b.id)}>✕</button>
+        )}
+        </div>
+        {canDelete && confirm === b.id && (
+          <div style={{ border: "1px solid var(--red)", padding: 8, margin: "2px 0 8px" }}>
+            <div className="k" style={{ textTransform: "none", marginBottom: 6 }}>
+              Delete {b.id} for good? Its track, forecast and commands are removed and can&apos;t be recovered.
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button className="btn" style={{ color: "var(--red)", borderColor: "var(--red)" }} disabled={busy} onClick={() => del(b.id)}>{busy ? "DELETING…" : `DELETE ${b.id}`}</button>
+              <button className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>CANCEL</button>
+            </div>
+          </div>
+        )}
+        </div>
       ))}
     </div>
   );

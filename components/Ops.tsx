@@ -296,6 +296,19 @@ export default function Ops() {
     else setPlannerOpen(false);
   }, [selected, loadDetail]);
 
+  const deleteBalloon = async (id: string) => {
+    try {
+      const r = await fetch(`/api/balloon/${id}`, { method: "DELETE", headers: opsHeaders.current });
+      if (!r.ok) return ((await r.json().catch(() => ({}))) as { error?: string }).error ?? `failed (${r.status})`;
+    } catch (e) {
+      return (e as Error).message;
+    }
+    if (selectedRef.current === id) setSelected(null);
+    setMultiSel((ids) => ids.filter((x) => x !== id));
+    await loadFleet();
+    return null;
+  };
+
   const refreshAll = useCallback(async () => {
     await loadFleet();
     if (selected) await loadDetail(selected);
@@ -587,6 +600,7 @@ export default function Ops() {
           setMenuOpen(false);
           pick(id);
         }}
+        onDeleteBalloon={deleteBalloon}
         onNewLaunch={startLaunch}
         units={units}
         setUnits={saveUnits}

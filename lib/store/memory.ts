@@ -66,6 +66,13 @@ export const memoryStore: Store = {
     const b = db().balloons[id];
     return b ? clone(b) : null;
   },
+  async deleteBalloon(id) {
+    const d = db();
+    delete d.balloons[id];
+    d.track = d.track.filter((p) => p.balloonId !== id);
+    d.commands = d.commands.filter((c) => c.balloonId !== id);
+    persist();
+  },
   async saveBalloons(bs) {
     for (const b of bs) db().balloons[b.id] = clone(b);
     persist();
