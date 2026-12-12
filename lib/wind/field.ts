@@ -1,6 +1,7 @@
 import type { EnvColumn } from "../sim/atmosphere";
 import { getStore } from "../store";
 import { fetchNodes, GRID, nodeKey, RateLimited } from "./openmeteo";
+import type { Tier } from "./ledger";
 import type { WindNode } from "./types";
 
 export type Kind = "truth" | "pred" | "sugg";
@@ -119,7 +120,7 @@ export class WindField {
    * Make sure every key is loaded, fresh (fetched after minFetchedAt) and covers time tMs.
    * Memory first, then the store (another instance may already have refreshed it), then Open-Meteo.
    */
-  async ensure(keys: string[], tMs: number, opts: { minFetchedAt?: number; model?: string } = {}) {
+  async ensure(keys: string[], tMs: number, opts: { minFetchedAt?: number; model?: string; tier?: Tier } = {}) {
     const tSec = tMs / 1000;
     const stale = (n: WindNode | undefined) =>
       !n ||
@@ -142,7 +143,7 @@ export class WindField {
     const waits = [...new Set(need.map((k) => this.inflight.get(k)).filter((p): p is Promise<void> => !!p))];
     need = need.filter((k) => !this.inflight.has(k));
     if (need.length) {
-      const job = this.fetch(need);
+      const job = this.fetch(need, opts.tier);
       for (const k of need) this.inflight.set(k, job);
       waits.push(job.finally(() => need.forEach((k) => this.inflight.get(k) === job && this.inflight.delete(k))));
     }
@@ -151,12 +152,12 @@ export class WindField {
 
   private inflight = new Map<string, Promise<void>>();
 
-  private async fetch(need: string[]) {
+  private async fetch(need: string[], tier?: Tier) {
     // Missing nodes first; stale-but-present ones can wait if the request budget runs out.
     need.sort((a, b) => Number(this.nodes.has(a)) - Number(this.nodes.has(b)));
     let fresh: WindNode[] = [];
     try {
-      fresh = await fetchNodes(need);
+      fresh = await fetchNodes(need, tier);
     } catch (e) {
       if (!(e instanceof RateLimited)) throw e;
       if (need.some((k) => !this.nodes.has(k))) console.warn(`wind: ${(e as Error).message}`);

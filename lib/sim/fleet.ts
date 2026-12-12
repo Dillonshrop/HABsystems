@@ -42,7 +42,7 @@ import {
   type TrackPoint,
 } from "../store";
 import { WindField, sharedField } from "../wind/field";
-import { ALL_MODELS, GLOBAL_MODELS, PRED_RUN_MODEL, PREDICTION_MODEL } from "../wind/models";
+import { ALL_MODELS, PRED_RUN_MODEL, PREDICTION_MODEL } from "../wind/models";
 import { fetchModelRuns, fetchNodes } from "../wind/openmeteo";
 import { groundAt, groundMaxNear, prefetchTiles } from "../terrain/tiles";
 import { safeFloor, wxAt, type Wx } from "../wx/hazards";
@@ -656,7 +656,9 @@ async function suggest(rec: BalloonRecord, field: WindField, end: number, model:
   );
   const dt = 120;
   for (let t = start; t < end; t += dt * 1000) {
-    if ((t - start) % (30 * MIN) === 0) await field.ensure(tracks.flatMap((x) => field.keysFor("pred", x.lat, x.lon)), t + 15 * MIN, opts);
+    // Suggested flights spread wide: their winds come from the background allowance (after the live flight
+    // and the forecasts); tracks past the loaded winds keep flying on their last column.
+    if ((t - start) % (30 * MIN) === 0) await field.ensure(tracks.flatMap((x) => field.keysFor("pred", x.lat, x.lon)), t + 15 * MIN, { ...opts, tier: "background" });
     for (const x of tracks) {
       const target = planAlt(x.plan, t + dt * 500);
       // Initial ascent at a free-lift climb rate (~5 m/s), then plan-following at up to 1 m/s.
@@ -853,6 +855,9 @@ const PREDICT_GRACE_MS = 2_000;
  * Poll Open-Meteo model metadata; refetch any wind node near an active balloon that predates the
  * newest run of one of its models.
  */
+/** How old the actual winds under a balloon may get before the weather poll refreshes them. */
+const TRUTH_REFRESH_MS = 12 * H;
+
 export async function refreshWeather() {
   const store = getStore();
   if (!(await store.tryLock("weather", 5 * MIN))) return { skipped: true };
@@ -866,16 +871,21 @@ export async function refreshWeather() {
     const keys = [...new Set(balloons.flatMap((b) => field.keysFor("truth", b.state.lat, b.state.lon)))];
     const nodes = await store.getNodes(keys);
     const have = new Map(nodes.map((n) => [n.key, n]));
-    const globalNewest = Math.max(0, ...GLOBAL_MODELS.map((m) => runs[m.id] ?? 0));
+    // Actual winds under the balloons are refreshed every 12 h (they carry 12 h ahead; a balloon moving into a
+    // new grid cell fetches that cell fresh anyway), not on every new model
+    // run: HRRR alone runs hourly, and refetching every node each time spent the free tier's daily allowance
+    // by mid-morning, after which every request (the live flight's too) was refused.
     const stale = keys.filter((k) => {
       const n = have.get(k);
-      if (!n) return true;
-      const newest = Math.max(globalNewest, ...Object.keys(n.models).map((m) => runs[m] ?? 0));
-      return n.fetchedAt < newest || Date.now() - n.fetchedAt > 6 * 3600_000;
+      return !n || Date.now() - n.fetchedAt > TRUTH_REFRESH_MS;
     });
     let refetched = 0;
     if (stale.length) {
-      const fresh = await fetchNodes(stale);
+      // From the forecast allowance: a bulk refresh must never use up what the live flight needs.
+      const fresh = await fetchNodes(stale, "forecast").catch((e) => {
+        console.warn("weather refresh:", (e as Error).message);
+        return [];
+      });
       await store.saveNodes(fresh);
       refetched = fresh.length;
       for (const n of fresh) field.nodes.set(n.key, n);

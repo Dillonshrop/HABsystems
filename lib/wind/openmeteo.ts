@@ -4,6 +4,7 @@ const WX_LEVELS = LEVELS.filter((l) => l >= 200); // where cloud and precipitati
 import type { WindNode } from "./types";
 import { lambertIndexer } from "../wx/grib";
 import { HRRR_GRID } from "../wx/models";
+import { blockUntil, refusal, spend, type Tier } from "./ledger";
 
 const hrrrIndex = lambertIndexer(HRRR_GRID);
 /** Inside HRRR's actual (Lambert conformal) grid, a few cells in from the edge. */
@@ -62,15 +63,22 @@ export function budgetFree() {
   return Math.max(0, 1 - used / BUDGET_PER_MIN);
 }
 
-async function getJson(url: string, weight: number, tries = 2): Promise<unknown> {
+async function getJson(url: string, weight: number, tier: Tier, tries = 2): Promise<unknown> {
   if (Date.now() < blockedUntil) throw new RateLimited("Open-Meteo rate limit, backing off");
+  // The free tier's hourly and daily allowances, shared across instances and kept for the live flight first.
+  if (!KEY) {
+    const no = await refusal(tier, weight);
+    if (no) throw new RateLimited(no);
+  }
   take(weight);
+  spend(weight, tier);
   for (let i = 0; ; i++) {
     const res = await fetch(url, { cache: "no-store" });
     if (res.ok) return res.json();
     if (res.status === 429) {
       const body = await res.clone().text();
       blockedUntil = Date.now() + (/hourly/i.test(body) ? 10 * 60_000 : /daily/i.test(body) ? 60 * 60_000 : 60_000);
+      await blockUntil(blockedUntil);
       throw new RateLimited(`Open-Meteo 429: ${(await res.text()).slice(0, 120)}`);
     }
     if (i >= tries - 1 || res.status < 500) throw new Error(`Open-Meteo ${res.status}: ${(await res.text()).slice(0, 200)}`);
@@ -86,7 +94,8 @@ interface OMLocation {
  * Fetch grid nodes. Truth nodes get every global model plus any regional model covering them
  * (for the multi-model median); forecast nodes get the HRRR→ECMWF·GFS·ICON chain merged into one series.
  */
-export async function fetchNodes(keys: string[]): Promise<WindNode[]> {
+/** tier: whose budget it comes from (default: live for actual winds, forecast for the rest). */
+export async function fetchNodes(keys: string[], tier?: Tier): Promise<WindNode[]> {
   const groups = new Map<string, { models: ModelDef[]; keys: string[] }>();
   for (const key of keys) {
     const { kind, lat, lon } = parseKey(key);
@@ -105,7 +114,7 @@ export async function fetchNodes(keys: string[]): Promise<WindNode[]> {
       const size = kind === "truth" ? BATCH : 15;
       for (let i = 0; i < g.keys.length; i += size) {
         const batch = g.keys.slice(i, i + size).map(parseKey);
-        out.push(...(await fetchBatch(kind, batch, g.models)));
+        out.push(...(await fetchBatch(kind, batch, g.models, tier ?? (kind === "truth" ? "live" : "forecast"))));
       }
     }
   } catch (e) {
@@ -130,8 +139,8 @@ function buildUrl(pts: { lat: number; lon: number }[], models: ModelDef[], vars:
   return url.toString();
 }
 
-async function getLocations(url: string, weight: number) {
-  const json = await getJson(url, weight);
+async function getLocations(url: string, weight: number, tier: Tier) {
+  const json = await getJson(url, weight, tier);
   return (Array.isArray(json) ? json : [json]) as OMLocation[];
 }
 
@@ -139,8 +148,8 @@ async function getLocations(url: string, weight: number) {
  * Two requests per batch to keep API weight down: GFS with wind + temperature + geopotential height,
  * then the other models with wind only.
  */
-async function fetchBatch(kind: NodeKind, pts: { lat: number; lon: number }[], models: ModelDef[]) {
-  if (kind !== "truth") return fetchChainBatch(kind, pts, models);
+async function fetchBatch(kind: NodeKind, pts: { lat: number; lon: number }[], models: ModelDef[], tier: Tier) {
+  if (kind !== "truth") return fetchChainBatch(kind, pts, models, tier);
   const gfs = GLOBAL_MODELS[0];
   const others = models.filter((m) => m.id !== gfs.id);
   const windVars = LEVELS.flatMap((l) => [`wind_speed_${l}hPa`, `wind_direction_${l}hPa`]);
@@ -151,8 +160,8 @@ async function fetchBatch(kind: NodeKind, pts: { lat: number; lon: number }[], m
   const gfsVars = [...windVars, ...thermoVars, ...moistVars, ...surfaceVars];
   const w = (n: number) => pts.length * Math.ceil(n / 10);
 
-  const gfsLocs = await getLocations(buildUrl(pts, [gfs], gfsVars, kind), w(gfsVars.length));
-  const otherLocs = others.length ? await getLocations(buildUrl(pts, others, windVars, kind), w(windVars.length * others.length)) : [];
+  const gfsLocs = await getLocations(buildUrl(pts, [gfs], gfsVars, kind), w(gfsVars.length), tier);
+  const otherLocs = others.length ? await getLocations(buildUrl(pts, others, windVars, kind), w(windVars.length * others.length), tier) : [];
   const now = Date.now();
 
   return gfsLocs.map((gloc, idx): WindNode => {
@@ -333,7 +342,7 @@ function fillLevels(g: Grid) {
  * then a per-hour, per-level merge taking the first model in priority order that has a value: HRRR for
  * as long as its run goes (inside its domain), ECMWF after that and everywhere else.
  */
-async function fetchChainBatch(kind: NodeKind, pts: { lat: number; lon: number }[], models: ModelDef[]) {
+async function fetchChainBatch(kind: NodeKind, pts: { lat: number; lon: number }[], models: ModelDef[], tier: Tier) {
   const w = (n: number) => pts.length * Math.ceil(n / 10);
   const per: { locs: OMLocation[] }[] = [];
   for (const m of models) {
@@ -345,7 +354,7 @@ async function fetchChainBatch(kind: NodeKind, pts: { lat: number; lon: number }
       "cape",
     ];
     try {
-      per.push({ locs: await getLocations(buildUrl(pts, [m], vars, kind), w(vars.length)) });
+      per.push({ locs: await getLocations(buildUrl(pts, [m], vars, kind), w(vars.length), tier) });
     } catch (e) {
       // A higher-priority model that refuses these points (e.g. "no data for this location") is skipped;
       // the global model at the end of the chain must succeed.
@@ -361,7 +370,7 @@ async function fetchChainBatch(kind: NodeKind, pts: { lat: number; lon: number }
   let extraLocs: OMLocation[] = [];
   if (extra.length) {
     try {
-      extraLocs = await getLocations(buildUrl(pts, extra, extraVars, kind), w(extraVars.length * extra.length));
+      extraLocs = await getLocations(buildUrl(pts, extra, extraVars, kind), w(extraVars.length * extra.length), tier);
     } catch (e) {
       if (e instanceof RateLimited) throw e;
       console.warn(`forecast consensus: ${extra.map((m) => m.id).join("+")} skipped: ${(e as Error).message.slice(0, 100)}`);

@@ -75,7 +75,7 @@ export async function GET(req: NextRequest) {
     };
     need.sort((a, b) => d(a) - d(b));
     try {
-      await field.ensure(need.slice(0, MAX_FETCH), t, { model });
+      await field.ensure(need.slice(0, MAX_FETCH), t, { model, tier: "background" });
     } catch (err) {
       console.error("wind map: forecast fetch failed:", (err as Error).message);
     }
