@@ -410,8 +410,11 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     // Too far behind (e.g. scheduler was off): fly the most recent 6 h only.
     s.t = target - MAX_CATCHUP_MS;
   }
-  let col = null as EnvColumn | null;
+  // Start from the last wind it flew on (this instance), so a tick that can't load any wind here keeps it
+  // moving on that instead of stepping it with no wind at all.
+  let col = lastColumn.get(rec.id) ?? null;
   let blend: string[] = [];
+  let stale = false;
   let wx: Wx | null = null;
   const horizonEnd = target + (rec.horizonH ?? DEFAULT_HORIZON_H) * H;
   const sonde = !!rec.params.latex;
@@ -426,7 +429,10 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     }
     blend = randomBlend(field.modelsAt(s.lat, s.lon));
     // If the grid nodes here couldn't be fetched (rate limit), keep flying on the last column we had.
-    col = field.column("truth", s.lat, s.lon, (s.t + chunkEnd) / 2, blend) ?? col;
+    const fresh = field.column("truth", s.lat, s.lon, (s.t + chunkEnd) / 2, blend);
+    if (fresh) lastColumn.set(rec.id, fresh);
+    else stale = true;
+    col = fresh ?? col;
 
     // Ground under the balloon at any height (for AGL; tiles are cached, so this is cheap).
     if (s.status !== "landed") s.ground = await terrain(s.lat, s.lon, s.ground);
@@ -486,8 +492,12 @@ async function advanceBalloon(rec: BalloonRecord, target: number, field: WindFie
     }
   }
   rec.updatedAt = Date.now();
+  if (stale) console.warn(`${rec.id}: no wind loaded at ${s.lat.toFixed(2)}, ${s.lon.toFixed(2)}; ${col ? "flying on its last wind" : "no wind at all"}`);
   return track;
 }
+
+/** The last wind column each balloon flew on (per instance; bounded by the fleet size). */
+const lastColumn = new Map<string, EnvColumn>();
 
 // Each balloon's forecast is recomputed every 5 min in the tick (at once after a command, a status change
 // or a settings change). Every minute for every balloon rewrote megabytes a minute: the database's disk IO.

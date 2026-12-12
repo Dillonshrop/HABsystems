@@ -178,14 +178,20 @@ export class WindField {
     return cornerKeys(kind, lat, lon).keys;
   }
 
-  /** Bilinear in space, linear in time, per pressure level; returns a height-ordered column. */
+  /**
+   * Bilinear in space, linear in time, per pressure level; returns a height-ordered column.
+   * A corner not loaded yet (just crossed into a new grid cell while the request budget is spent) is left
+   * out and the others carry its weight; null only when none of the four is loaded.
+   */
   column(kind: Kind, lat: number, lon: number, tMs: number, blend: Blend): EnvColumn | null {
     const { keys, fx, fy } = cornerKeys(kind, lat, lon);
     const nodes = keys.map((k) => this.nodes.get(k));
-    if (nodes.some((n) => !n)) return null;
-    const w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
-    const per = nodes.map((n) => nodeLevels(n!, tMs / 1000, blend));
-    const levels = nodes[0]!.levels;
+    const first = nodes.find((n) => !!n);
+    if (!first) return null;
+    // A corner a hair's breadth away still counts a little, so a missing node can't leave zero weight.
+    const w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy].map((x, c) => (nodes[c] ? Math.max(x, 1e-4) : 0));
+    const per = nodes.map((n) => (n ? nodeLevels(n, tMs / 1000, blend) : null));
+    const levels = first.levels;
     const col: EnvColumn = { z: [], P: [], T: [], u: [], v: [], rh: [], cloud: [] };
     for (let li = 0; li < levels.length; li++) {
       let sw = 0;
@@ -196,8 +202,8 @@ export class WindField {
       let rh = 0;
       let cl = 0;
       for (let c = 0; c < 4; c++) {
-        const L = per[c][li];
-        if (L.z == null || L.T == null || L.u == null || L.v == null) continue;
+        const L = per[c]?.[li];
+        if (!L || L.z == null || L.T == null || L.u == null || L.v == null) continue;
         sw += w[c];
         z += w[c] * L.z;
         T += w[c] * L.T;
@@ -221,14 +227,16 @@ export class WindField {
     // Surface fields: bilinear in space, linear in time.
     let pr = 0;
     let cp = 0;
+    const ws = w.reduce((a, x) => a + x, 0);
     for (let c = 0; c < 4; c++) {
-      const n = nodes[c]!;
+      const n = nodes[c];
+      if (!n) continue;
       const { i, f } = timeIndex(n, tMs / 1000);
       pr += w[c] * (lerp1(n.precip, i, f) ?? 0);
       cp += w[c] * (lerp1(n.cape, i, f) ?? 0);
     }
-    col.precip = pr;
-    col.cape = cp;
+    col.precip = pr / ws;
+    col.cape = cp / ws;
     return col;
   }
 
