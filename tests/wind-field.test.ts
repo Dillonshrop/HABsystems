@@ -46,3 +46,35 @@ describe("wind field across a grid-cell edge", () => {
     expect(col!.u[0]).toBeCloseTo(20, 6);
   });
 });
+
+describe("wind field when the allowance is used up", () => {
+  it("asks once, then flies the older node it has instead of asking at every step", async () => {
+    const { vi } = await import("vitest");
+    const om = await import("../lib/wind/openmeteo");
+    const { getStore } = await import("../lib/store");
+    const calls = { fetch: 0, store: 0 };
+    const fetchSpy = vi.spyOn(om, "fetchNodes").mockImplementation(async () => {
+      calls.fetch++;
+      throw new om.RateLimited("hourly Open-Meteo allowance for forecast use reached");
+    });
+    const store = getStore();
+    const storeSpy = vi.spyOn(store, "getNodes").mockImplementation(async () => {
+      calls.store++;
+      return [];
+    });
+    try {
+      const f = new WindField();
+      const n = node(26, -110, 20);
+      n.fetchedAt = Date.now() - 13 * 3600_000; // before the newest model run
+      f.nodes.set(n.key, n);
+      const t = (T0 + 1800) * 1000;
+      for (let i = 0; i < 50; i++) await f.ensure([n.key], t, { minFetchedAt: Date.now() - 3600_000 });
+      expect(calls.fetch).toBe(1);
+      expect(calls.store).toBe(1);
+      expect(f.column("truth", 26, -110, t, "median")).not.toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+      storeSpy.mockRestore();
+    }
+  });
+});

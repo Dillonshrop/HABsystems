@@ -2,6 +2,9 @@ import type { EnvColumn } from "../sim/atmosphere";
 import { getStore } from "../store";
 import { fetchNodes, GRID, nodeKey, RateLimited } from "./openmeteo";
 import type { Tier } from "./ledger";
+
+/** How long a refused node is not asked for again. */
+const REFUSED_HOLD_MS = 5 * 60_000;
 import type { WindNode } from "./types";
 
 export type Kind = "truth" | "pred" | "sugg";
@@ -130,7 +133,12 @@ export class WindField {
       tSec < n.times[0] - 3600 ||
       tSec > n.times[n.times.length - 1] + 1800;
 
-    let need = [...new Set(keys)].filter((k) => stale(this.nodes.get(k)));
+    // A node whose refresh was just refused is not asked for again for a while: one that is merely older
+    // than wanted is flown as it is, and one that is missing stays missing (no store read, no request).
+    // Without this a forecast out of allowance asked again at every step and ran out of time.
+    const now = Date.now();
+    const held = (k: string) => (this.refused.get(k) ?? 0) > now - REFUSED_HOLD_MS;
+    let need = [...new Set(keys)].filter((k) => stale(this.nodes.get(k)) && !held(k));
     if (!need.length) return;
     for (const n of await getStore().getNodes(need)) {
       const mine = this.nodes.get(n.key);
@@ -151,6 +159,8 @@ export class WindField {
   }
 
   private inflight = new Map<string, Promise<void>>();
+  /** When a node's fetch was last refused (allowance used up, or Open-Meteo said no). */
+  private refused = new Map<string, number>();
 
   private async fetch(need: string[], tier?: Tier) {
     // Missing nodes first; stale-but-present ones can wait if the request budget runs out.
@@ -161,9 +171,18 @@ export class WindField {
     } catch (e) {
       if (!(e instanceof RateLimited)) throw e;
       if (need.some((k) => !this.nodes.has(k))) console.warn(`wind: ${(e as Error).message}`);
+      const at = Date.now();
+      for (const k of need) this.refused.set(k, at);
       return;
     }
     this.fetchedCount += fresh.length;
+    // A partial answer (the allowance ran out part-way): the rest count as refused.
+    const got = new Set(fresh.map((n) => n.key));
+    const at = Date.now();
+    for (const k of need) {
+      if (got.has(k)) this.refused.delete(k);
+      else this.refused.set(k, at);
+    }
     for (const n of fresh) this.nodes.set(n.key, n);
     await getStore().saveNodes(fresh);
   }
